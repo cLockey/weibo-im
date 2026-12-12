@@ -115,6 +115,7 @@ interface MessageBubbleProps {
   onReply: (message: WeiboMessage) => void;
   onLike?: (id: string, selected: boolean) => Promise<void>;
   onOpenQuote: (reply: WeiboMessage) => void;
+  quoteFeedback?: React.ReactNode;
   message: WeiboMessage;
   knownMentionNames?: readonly string[];
   presentation: MessagePresentation;
@@ -124,7 +125,7 @@ interface MessageBubbleProps {
 }
 
 export const MessageBubble = React.memo(function MessageBubble({
-  onReply, onLike, onOpenQuote,
+  onReply, onLike, onOpenQuote, quoteFeedback,
   message,
   knownMentionNames,
   presentation,
@@ -273,6 +274,7 @@ export const MessageBubble = React.memo(function MessageBubble({
           className="mt-1 max-w-sm cursor-pointer rounded-md border-l-2 border-border bg-muted px-2 py-1 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground focus-visible:outline-ring">
           <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}{message.quote.text}</span>
         </button>}
+        {quoteFeedback}
         {!!message.reactions?.length && <MessageReactions reactions={message.reactions}
           onLike={onLike && !recalled ? toggleLike : undefined} busy={busy} />}
         {likeError && <span role="alert" className="text-xs text-destructive">{likeError}</span>}
@@ -285,7 +287,7 @@ export const MessageBubble = React.memo(function MessageBubble({
     </div>
   );
 }, (previous, next) =>
-  previous.message === next.message &&
+  previous.message === next.message && previous.quoteFeedback === next.quoteFeedback &&
   previous.onReply === next.onReply && previous.onLike === next.onLike && previous.onOpenQuote === next.onOpenQuote &&
   previous.highlightQuery === next.highlightQuery &&
   previous.onOpenImage === next.onOpenImage &&

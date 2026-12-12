@@ -3,8 +3,9 @@ import { messageBody, type ChatRecord, type Thread } from "./protocol";
 import { quoteSourceId } from "@/server/weibo/normalize";
 import { normalizeReactions } from "@/server/weibo/reactions";
 import { parsePictureInfos } from "@/domain/im/message-image";
+import { verifiedReceiptSource } from "@/server/store/outgoing-quotes";
 
-export const columns = `message_id, time, raw_json, original_json, quote_source_id, preserved_text,
+export const columns = `message_id, time, raw_json, original_json, quote_source_id, ${verifiedReceiptSource} as receipt_source_id, preserved_text,
   preserved_image, is_recalled, summary_only, first_seen_at, last_seen_at`;
 
 function portableBody(json: string) {
@@ -91,6 +92,7 @@ export function readRecord(row: Record<string, SQLOutputValue>): ChatRecord {
     message: portableBody(String(row.raw_json)),
     original: row.original_json ? portableBody(String(row.original_json)) : null,
     quote: row.quote_source_id as string | null,
+    ...(typeof row.receipt_source_id === "string" && { outgoingQuote: row.receipt_source_id }),
     text: row.preserved_text as string | null,
     image: row.preserved_image as string | null,
     recalled: !!row.is_recalled,

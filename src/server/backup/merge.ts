@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { getDatabase, runInTransaction } from "@/server/store/db";
+import { matchesQuoteSender } from "@/server/weibo/normalize";
 import { mergeRange } from "@/server/store/ranges";
 import { columns, portableAddress, readRecord, recordQuote } from "./snapshot";
 import { isDeepStrictEqual } from "node:util";
@@ -131,6 +132,13 @@ export function mergeArchive(
     time=excluded.time,raw_json=excluded.raw_json,original_json=excluded.original_json,quote_source_id=excluded.quote_source_id,
     preserved_text=excluded.preserved_text,preserved_image=excluded.preserved_image,is_recalled=excluded.is_recalled,
     summary_only=excluded.summary_only,first_seen_at=excluded.first_seen_at,last_seen_at=excluded.last_seen_at`);
+  const findReceipt = db.prepare(`select source_id, verified from outgoing_quote_receipts
+    where account_id=? and conversation_key=? and message_id=?`);
+  const restoreReceipt = db.prepare(`insert into outgoing_quote_receipts
+    (account_id,conversation_key,message_id,source_id,sender_id,verified) values (?,?,?,?,?,1)
+    on conflict(account_id,conversation_key,message_id) do update set verified=1
+    where source_id=excluded.source_id and sender_id=excluded.sender_id`);
+  const ownId = account.slice("uid:".length);
   const getAttachment = db.prepare(
     "select digest,quality from backup_attachments where account_id=? and conversation_key=? and message_id=? and slot=?",
   );
@@ -148,6 +156,18 @@ export function mergeArchive(
       const old = find.get(account, key, incoming.id);
       const prior = old && readRecord(old);
       let conflict = prior && disagreement(prior, incoming);
+      const quote = (prior && recordQuote(prior)) ?? recordQuote(incoming);
+      // Retain the provenance of verified receipts across v1 export/import. A protocol target
+      // in either archive or local history takes priority, even if the receipt disagrees.
+      const incomingReceipt = !quote && incoming.outgoingQuote;
+      let changedReceipt = false;
+      if (incomingReceipt) {
+        const observed = findReceipt.get(account, key, incoming.id);
+        if (observed && observed.source_id !== incomingReceipt) conflict = "发送回执中的引用目标不同";
+        if (matchesQuoteSender(incoming.message, ownId) === false ||
+            (prior && matchesQuoteSender(prior.message, ownId) === false)) conflict = "回执与消息发送者不同";
+        changedReceipt = !observed?.verified;
+      }
       let changedMedia = false;
       for (const media of incoming.attachments) {
         if (!media.path) continue;
@@ -200,7 +220,6 @@ export function mergeArchive(
         incoming.original ?? (prior?.recalled && !incoming.recalled ? incoming.message : null),
         false,
       );
-      const quote = (prior && recordQuote(prior)) ?? recordQuote(incoming);
       const body =
         prior?.summaryOnly && !incoming.summaryOnly
           ? (incoming.text ?? prior.text)
@@ -221,7 +240,7 @@ export function mergeArchive(
         Number(current.recalled) !== old.is_recalled ||
         Number(current.summaryOnly) !== old.summary_only;
       if (!old) result.added++;
-      else if (changed || changedMedia) result.updated++;
+      else if (changed || changedMedia || changedReceipt) result.updated++;
       else result.unchanged++;
       if (write && changed)
         put.run(
@@ -240,6 +259,8 @@ export function mergeArchive(
           first,
           last,
         );
+      if (write && changedReceipt && incomingReceipt)
+        restoreReceipt.run(account, key, incoming.id, incomingReceipt, ownId);
     }
     if (write) {
       for (const thread of manifest.conversations) {

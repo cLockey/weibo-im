@@ -18,6 +18,11 @@ export function buildGroupMessagesUrl(
   return `https://api.weibo.com/webim/groupchat/query_messages.json?convert_emoji=1&query_sender=1&count=${count}&id=${encodeURIComponent(id)}&max_mid=${encodeURIComponent(maxMid)}&source=209678993&t=${timestamp}`;
 }
 
+export function buildGroupMessageUrl(id: string, mid: string): string {
+  const query = new URLSearchParams({ id, mid, source: "209678993", t: String(Date.now()) });
+  return `https://api.weibo.com/webim/groupchat/query_message.json?${query}`;
+}
+
 export function buildDirectMessagesUrl(
   id: string,
   count: number,

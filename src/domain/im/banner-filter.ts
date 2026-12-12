@@ -54,3 +54,8 @@ export function hidesBanner(filter: BannerFilter | undefined, message: WeiboMess
   const banner = filterableBanner(message);
   return !!banner && filter.keys.includes(banner.key);
 }
+
+/** A hidden summary needs full history before the pane can temporarily reveal it. */
+export function canRevealMessage(filter: BannerFilter | undefined, message: WeiboMessage): boolean {
+  return !message.summaryOnly || !hidesBanner(filter, message);
+}

@@ -107,7 +107,7 @@ export function historyPage(
         body.sender_id ||
         "",
       recalled: r.recalled,
-      quote: recordQuote(r),
+      quote: recordQuote(r) ?? r.outgoingQuote ?? null,
       attachments: attachments.get(key)?.get(r.id) ?? [],
     };
   });

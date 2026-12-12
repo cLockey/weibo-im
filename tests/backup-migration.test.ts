@@ -10,7 +10,8 @@ import { mergeArchive } from "@/server/backup/merge";
 import { cancel, findJob, startImport } from "@/server/backup/jobs";
 import { historyPage, offlineResource } from "@/server/backup/history";
 import { getDatabase, resetStoreForTests } from "@/server/store/db";
-import { upsertMessages } from "@/server/store/messages";
+import { rememberOutgoingQuote } from "@/server/store/outgoing-quotes";
+import { storedMessage, upsertMessages } from "@/server/store/messages";
 import { listRanges, mergeRange } from "@/server/store/ranges";
 import { upsertDownloadedFile } from "@/server/store/downloads";
 import type { ServerSession } from "@/server/weibo/session";
@@ -63,6 +64,54 @@ afterEach(() => {
 });
 
 describe("portable backup", () => {
+  it("round-trips a verified receipt without promoting it to protocol evidence during restore or merge", async () => {
+    const sender = { from_uid: session.ownUserId };
+    const protocol = (target: string) => getDatabase().prepare(
+      "update messages set quote_source_id=? where account_id=? and conversation_key=? and message_id=?",
+    ).run(target, session.accountId, key, b);
+    const stage = openStaging(":memory:");
+    const historyStage = openStaging(":memory:");
+    try {
+      save(a, "source");
+      save(b, "reply", sender);
+      expect(rememberOutgoingQuote(getDatabase(), session.accountId, key, b, a, session.ownUserId)).toBe(true);
+      const zip = path.join(root, "receipt.zip");
+      await exportArchive(zip, session, "", false, op);
+      const manifest = await validateArchive(zip, stage, session.accountId, "", op);
+      machine("restored-receipt");
+      expect(mergeArchive(stage, manifest, true, op).added).toBe(2);
+      expect(mergeArchive(stage, manifest, false, op).unchanged).toBe(2);
+      expect(historyPage(session.accountId, { thread: key, target: b, before: null, query: "" }).items[0].quote).toBe(a);
+      expect(getDatabase().prepare("select quote_source_id from messages where message_id=?").get(b)?.quote_source_id).toBeNull();
+
+      machine("history");
+      save(b, "reply", { ...sender, sender_screen_name: "Fictional" });
+      const historyZip = path.join(root, "history.zip");
+      await exportArchive(historyZip, session, "", false, op);
+      const history = await validateArchive(historyZip, historyStage, session.accountId, "", op);
+      machine("restored-receipt");
+      expect(mergeArchive(historyStage, history, true, op)).toMatchObject({ updated: 1, conflicts: 0 });
+      save(b, "reply", { from_uid: "202" });
+      expect(storedMessage(session.accountId, key, b)?.quoteSourceId).toBeNull();
+
+      machine("history");
+      protocol("77");
+      const explicitZip = path.join(root, "explicit.zip");
+      await exportArchive(explicitZip, session, "", false, op);
+      const explicitStage = openStaging(":memory:");
+      try {
+        const explicit = await validateArchive(explicitZip, explicitStage, session.accountId, "", op);
+        machine("a");
+        expect(mergeArchive(explicitStage, explicit, false, op).conflicts).toBe(0);
+        expect(mergeArchive(explicitStage, explicit, true, op).updated).toBe(1);
+        expect(storedMessage(session.accountId, key, b)?.quoteSourceId).toBe("77");
+      } finally { explicitStage.close(); }
+    } finally {
+      historyStage.close();
+      stage.close();
+    }
+  });
+
   it("exports legacy empty group metadata while retaining the original, nested reply and 64-bit reference", async () => {
     save(a, "earlier");
     save(b, "reply", {

@@ -111,14 +111,10 @@ describe("Route Integration Contracts", () => {
     });
 
     it("rejects contacts when upstream returns HTTP 200 with error_code", async () => {
-      global.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          error_code: 20003,
-          error: "User does not exist",
-        }),
-      });
+      global.fetch = vi.fn(async () => Response.json({
+        error_code: 20003,
+        error: "User does not exist",
+      }));
 
       const responseItem = await getContacts();
       expect(responseItem.status).toBeGreaterThanOrEqual(400);
@@ -128,14 +124,10 @@ describe("Route Integration Contracts", () => {
     });
 
     it("rejects messages when upstream returns HTTP 200 with business error", async () => {
-      global.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          error_code: 20003,
-          error: "Conversation error",
-        }),
-      });
+      global.fetch = vi.fn(async () => Response.json({
+        error_code: 20003,
+        error: "Conversation error",
+      }));
 
       const requestItem = new NextRequest("http://localhost:3107/api/weibo/messages?id=101&isGroup=true");
       const responseItem = await getMessages(requestItem);
@@ -232,11 +224,7 @@ describe("Route Integration Contracts", () => {
     });
 
     it("labels a successful read as reachable and drops the provenance field", async () => {
-      global.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({ messages: [{ id: "4001", text: "读穿消息", time: 1700000400 }] }),
-      });
+      global.fetch = vi.fn(async () => Response.json({ messages: [{ id: "4001", text: "读穿消息", time: 1700000400 }] }));
 
       const requestItem = new NextRequest("http://localhost:3107/api/weibo/messages?id=101&isGroup=true");
       const responseItem = await getMessages(requestItem);
@@ -252,11 +240,7 @@ describe("Route Integration Contracts", () => {
     });
 
     it("serves local history with an unreachable upstream once rows exist", async () => {
-      global.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({ messages: [{ id: "4101", text: "落库消息", time: 1700000410 }] }),
-      });
+      global.fetch = vi.fn(async () => Response.json({ messages: [{ id: "4101", text: "落库消息", time: 1700000410 }] }));
       await getMessages(new NextRequest("http://localhost:3107/api/weibo/messages?id=101&isGroup=true"));
       await settleBackfillsForTests();
 
@@ -279,13 +263,9 @@ describe("Route Integration Contracts", () => {
     });
 
     it("returns local search hits without touching upstream", async () => {
-      global.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          messages: [{ id: "4201", text: "可搜索的关键词内容", time: 1700000420 }],
-        }),
-      });
+      global.fetch = vi.fn(async () => Response.json({
+        messages: [{ id: "4201", text: "可搜索的关键词内容", time: 1700000420 }],
+      }));
       await getMessages(new NextRequest("http://localhost:3107/api/weibo/messages?id=101&isGroup=true"));
       await settleBackfillsForTests();
 
@@ -400,13 +380,9 @@ describe("Route Integration Contracts", () => {
         recall_status: 1,
       };
 
-      global.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          messages: [syntheticRawMessage],
-        }),
-      });
+      global.fetch = vi.fn(async () => Response.json({
+        messages: [syntheticRawMessage],
+      }));
 
       const messagesRequest = new NextRequest("http://localhost:3107/api/weibo/messages?id=101&isGroup=true");
       const messagesResponse = await getMessages(messagesRequest);
@@ -443,13 +419,9 @@ describe("Route Integration Contracts", () => {
         from_uid: 9002,
       };
 
-      global.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          messages: [firstSameSecond, secondSameSecond],
-        }),
-      });
+      global.fetch = vi.fn(async () => Response.json({
+        messages: [firstSameSecond, secondSameSecond],
+      }));
 
       const messagesRequest = new NextRequest("http://localhost:3107/api/weibo/messages?id=101&isGroup=true");
       const messagesResponse = await getMessages(messagesRequest);

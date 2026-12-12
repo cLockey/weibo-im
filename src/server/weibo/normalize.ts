@@ -114,7 +114,14 @@ export function normalizeUser(rawUser?: RawWeiboUser): WeiboUser | undefined {
 
 export function referenceId(value: unknown): string | undefined {
   if (typeof value !== "string" && !Number.isSafeInteger(value)) return undefined;
-  return /^[1-9]\d*$/.test(String(value)) ? String(value) : undefined;
+  const id = String(value);
+  return /^[1-9]\d{0,18}$/.test(id) && (id.length < 19 || id <= "9223372036854775807") ? id : undefined;
+}
+
+/** Sparse receipts and summaries can omit the author. Conflicting hints never confirm ownership. */
+export function matchesQuoteSender(raw: RawWeiboMsg, uid: string | undefined): boolean | undefined {
+  const hints = [raw.from_uid, raw.sender_id, raw.from_user?.id, raw.sender?.id].filter(value => value !== undefined);
+  return hints.length ? hints.every(value => referenceId(value) === uid && uid !== undefined) : undefined;
 }
 
 export function quoteSourceId(raw: Pick<RawWeiboMsg, "group_chat_xinfo" | "source_msg_id" | "annotations"> & {

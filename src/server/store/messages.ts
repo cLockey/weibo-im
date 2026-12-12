@@ -1,6 +1,7 @@
 import { getDatabase, runInTransaction } from "./db";
 import { asBigInt, asNumber } from "./ord";
 import { searchFileDatabase, type SearchQuery } from "./search-worker";
+import { projectedQuoteColumn } from "./outgoing-quotes";
 
 export interface StoredMessageRow {
   summaryOnly: boolean;
@@ -37,7 +38,7 @@ export interface MessageUpsert {
 }
 
 const SELECT_COLUMNS =
-  "message_id, message_ord, time, raw_json, original_json, quote_source_id, preserved_text, preserved_image, is_recalled, summary_only";
+  `message_id, message_ord, time, raw_json, original_json, ${projectedQuoteColumn}, preserved_text, preserved_image, is_recalled, summary_only`;
 
 interface RawMessageRecord {
   summary_only: bigint | number;
@@ -134,6 +135,15 @@ export function upsertMessages(
   });
 }
 
+
+export function storedMessage(account: string, key: string, id: string) {
+  const query = getDatabase().prepare(`select ${SELECT_COLUMNS} from messages
+    where account_id=? and conversation_key=? and message_id=?`);
+  query.setReadBigInts(true);
+  const row = query.get(account, key, id) as unknown as RawMessageRecord | undefined;
+  return row && toStoredRow(row);
+}
+
 /** A contact-list observation can add a missing body or recall but never replace a full history record. */
 export function upsertMessageSnapshot(accountId: string, key: string, record: MessageUpsert, now: number): boolean {
   const prior = getDatabase().prepare(
@@ -153,6 +163,19 @@ export function upsertMessageSnapshot(accountId: string, key: string, record: Me
  * The `count` newest rows strictly below `beforeOrd` (or the newest rows overall), returned in
  * ADR-0001 read order: `(time, message_ord)` ascending.
  */
+/** A seek in either direction, bounded by a single proven interval. */
+export function selectNeighbors(accountId: string, key: string, anchor: bigint,
+  bound: bigint, direction: "older" | "newer", count: number): StoredMessageRow[] {
+  const older = direction === "older";
+  const query = getDatabase().prepare(`select ${SELECT_COLUMNS} from messages
+    where account_id=? and conversation_key=? and message_ord ${older ? "<" : ">"} ?
+      and message_ord ${older ? ">=" : "<="} ?
+    order by message_ord ${older ? "desc" : "asc"} limit ?`);
+  query.setReadBigInts(true);
+  const rows = query.all(accountId, key, anchor, bound, count) as unknown as RawMessageRecord[];
+  return (older ? rows.reverse() : rows).map(toStoredRow);
+}
+
 export function selectMessageWindow(
   accountId: string,
   conversationKey: string,
@@ -293,6 +316,27 @@ export function searchPreservedText(
   count: number
 ): StoredMessageHit[] {
   return querySearchRows(buildSearchQuery(accountId, query, conversationKey, count)).map(toSearchHit);
+}
+
+/** Search every earlier local interval, including disconnected history. A capped result
+ * cannot prove uniqueness. Include recalled and partial duplicates as negative evidence. */
+export async function quoteTextMatches(account: string, key: string, before: string, bodies: string[], divider: string) {
+  const limit = 32;
+  // One result per message even when several forms match. The caller validates
+  // the reply envelope and final divider before accepting any suffix hit.
+  const matches = (column: string) => `(${column}=needle.value or
+    (substr(${column},1,1)='「' and substr(${column},-length(? || needle.value))=? || needle.value))`;
+  const query = {
+    sql: `select conversation_key, ${SELECT_COLUMNS} from messages
+      where account_id=? and conversation_key=? and message_ord < cast(? as integer)
+        and exists (select 1 from json_each(?) as needle where
+          ${matches("preserved_text")} or
+          ${matches("coalesce(nullif(json_extract(raw_json,'$.content'),''),json_extract(raw_json,'$.text'))")})
+        limit ?`,
+    bindings: [account, key, before, JSON.stringify(bodies), divider, divider, divider, divider, limit + 1],
+  };
+  const rows = await (searchFileDatabase(query) ?? querySearchRows(query));
+  return rows.length > limit ? [] : rows.map(toStoredRow);
 }
 
 /** File-backed searches run on a dedicated SQLite worker so a large scan cannot stall API/SSE. */

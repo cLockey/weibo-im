@@ -1,6 +1,7 @@
 import { getDatabase, runInTransaction } from "./db";
 import { asBigInt, asNumber } from "./ord";
 import { mergeRange } from "./ranges";
+import { rememberQuoteSource } from "./migrations/quote-sources";
 
 /**
  * Rows written before accounts were identified by UID are namespaced `cookie:<sha256>`, one
@@ -64,12 +65,12 @@ interface LegacyRangeRecord {
 
 function hasCookieNamespaces(): boolean {
   const database = getDatabase();
-  return ["messages", "message_ranges", "contacts"].some((table) =>
+  return ["messages", "message_ranges", "contacts", "pending_quote_sources"].some((table) =>
     database.prepare(`select 1 from ${table} where ${COOKIE_NAMESPACES} limit 1`).get() !== undefined
   );
 }
 
-/** Idempotent; after the first adoption it is three index probes that find nothing. */
+/** Idempotent; after adoption only indexed namespace probes remain. */
 export function adoptCookieNamespaces(accountId: string): void {
   if (!hasCookieNamespaces()) {
     return;
@@ -77,6 +78,10 @@ export function adoptCookieNamespaces(accountId: string): void {
   runInTransaction(() => {
     const database = getDatabase();
     database.prepare(ADOPT_MESSAGES_SQL).run(accountId);
+    for (const row of database.prepare(`select conversation_key,message_id,source_id from pending_quote_sources
+      where ${COOKIE_NAMESPACES}`).all()) {
+      rememberQuoteSource(database, accountId, String(row.conversation_key), String(row.message_id), String(row.source_id));
+    }
 
     // Each legacy interval was complete for its namespace and the messages are now one set, so
     // overlapping intervals merge; disjoint ones stay apart because the gap between them is unknown.
@@ -96,7 +101,7 @@ export function adoptCookieNamespaces(accountId: string): void {
     database.prepare(ADOPT_CONTACTS_SQL).run(accountId, accountId);
     database.prepare(`update backup_download_owners set account_id=? where ${COOKIE_NAMESPACES}`).run(accountId);
 
-    for (const table of ["messages", "message_ranges", "contacts"]) {
+    for (const table of ["messages", "message_ranges", "contacts", "pending_quote_sources"]) {
       database.prepare(`delete from ${table} where ${COOKIE_NAMESPACES}`).run();
     }
   });

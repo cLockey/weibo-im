@@ -113,6 +113,89 @@ async function wheelToHistoryThreshold(page: Page) {
 }
 
 test.describe("automatic older-message pagination", () => {
+  test("prefetches before reaching the top and keeps filling after a short page", async ({ page }) => {
+    const calls: string[] = [];
+    await setupDeterministicMocks(page, { messagesMap: { "101": messagePage(1001, 64, true, "1001") } });
+    await page.route("**/api/weibo/messages*", async route => {
+      const cursor = new URL(route.request().url()).searchParams.get("maxMid");
+      if (!cursor || cursor === "0") return route.fallback();
+      calls.push(cursor);
+      const data = cursor === "1001" ? messagePage(1000, 1, true, "1000") : messagePage(936, 64, false, null);
+      await route.fulfill({ json: { ok: true, upstream: SYNTHETIC_UPSTREAM_OK, ...data } });
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("message-1064")).toBeAttached();
+    await expect(page.getByTestId("load-history")).toHaveCount(0);
+    await stream(page).evaluate(el => {
+      el.scrollTop = el.clientHeight / 2;
+      el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -20 }));
+    });
+    await expect(page.getByTestId("message-936")).toBeAttached();
+    expect(calls).toEqual(["1001", "1000"]);
+  });
+
+  test("one wheel followed by its scroll cannot request a fifth filtered page", async ({ page }) => {
+    const calls: string[] = [];
+    await setupDeterministicMocks(page, { messagesMap: { "101": messagePage(1001, 60, true, "1001") } });
+    await page.route("**/api/weibo/messages*", async route => {
+      const cursor = new URL(route.request().url()).searchParams.get("maxMid");
+      if (!cursor || cursor === "0") return route.fallback();
+      calls.push(cursor);
+      if (calls.length === 1) await new Promise(resolve => setTimeout(resolve, 200));
+      await route.fulfill({ json: { ok: true, upstream: SYNTHETIC_UPSTREAM_OK,
+        ...messagePage(0, 0, true, String(Number(cursor) - 1)) } });
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("message-1060")).toBeAttached();
+    await stream(page).evaluate(el => {
+      el.scrollTop = 110;
+      el.addEventListener("scroll", event => event.stopImmediatePropagation(), { capture: true, once: true });
+    });
+    await stream(page).evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await stream(page).hover();
+    await page.mouse.wheel(0, -180);
+    await expect.poll(() => calls.length).toBeGreaterThanOrEqual(4);
+    await page.waitForTimeout(200);
+    expect(calls).toEqual(["1001", "1000", "999", "998"]);
+  });
+
+  test("level 8 captures a long frame stall separately from missing rows and stops at info", async ({ page }) => {
+    await setupDeterministicMocks(page, { messagesMap: { "101": messagePage(1001, 28, false, null) } });
+    await page.goto("/");
+    await expect(page.getByTestId("message-1028")).toBeAttached();
+    const panel = page.getByTestId("history-scroll-diagnostics");
+    await expect(panel).toHaveCount(0);
+    await page.keyboard.press("Control+Shift+d");
+    await expect(panel).toContainText("8 级");
+    await panel.getByRole("button", { name: "隐藏" }).click();
+    await stream(page).evaluate(async el => {
+      el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -100 }));
+      await new Promise(resolve => setTimeout(resolve, 200));
+      // Inject a known main-thread pause. This checks the recorder, not WebKit pixel output.
+      const until = performance.now() + 1050;
+      while (performance.now() < until) { /* simulate a long task */ }
+      await new Promise(requestAnimationFrame);
+    });
+    await page.keyboard.press("Control+Shift+d");
+    await panel.getByRole("button", { name: "停止记录" }).click();
+    await expect(panel).toContainText("info");
+    const snapshot = async () => {
+      await panel.getByRole("button", { name: "生成并复制快照" }).click();
+      return panel.getByRole("textbox").inputValue();
+    };
+    const raw = await snapshot();
+    const { entries } = JSON.parse(raw) as { entries: { event: string; details?: Record<string, number> }[] };
+    const gap = entries.find(e => e.event === "frame-gap" && (e.details?.gapMs ?? 0) >= 1000);
+    expect(gap?.details?.visible).toBeGreaterThan(0);
+    expect(gap?.details?.emptyMs).toBe(0);
+    expect(raw).not.toContain("历史消息 1028");
+    await stream(page).evaluate(el => el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -100 })));
+    expect(JSON.parse(await snapshot()).entries).toEqual(entries);
+    await page.reload();
+    await expect(page.getByTestId("message-1028")).toBeAttached();
+    await expect(panel).toHaveCount(0);
+  });
+
   test("shows the opening unread divider only once its page has loaded", async ({ page }) => {
     await setupDeterministicMocks(page, {
       contactsResponse: {
@@ -132,7 +215,7 @@ test.describe("automatic older-message pagination", () => {
     await expect(page.locator("#unread-divider + [data-message-kind]")).toHaveAttribute("data-testid", "message-96");
   });
 
-  test("shows only available history controls when older rows are outside the render window", async ({ page }) => {
+  test("automatically reveals older loaded rows without a paging button", async ({ page }) => {
     await setupDeterministicMocks(page, {
       contactsResponse: {
         ...SYNTHETIC_CONTACTS_RESPONSE,
@@ -141,7 +224,8 @@ test.describe("automatic older-message pagination", () => {
       messagesMap: { "101": messagePage(1, 260, false, null) },
     });
     await page.goto("/");
-    await expect(page.getByTestId("show-older-window")).toBeAttached();
+    await expect(page.getByTestId("message-260")).toBeAttached();
+    await expect(page.getByTestId("show-older-window")).toHaveCount(0);
     await expect(page.getByText("已到达最早历史消息起点")).toHaveCount(0);
     await scrollIntoHistoryThreshold(page);
     await expect(page.getByText("已到达最早历史消息起点")).toBeAttached();

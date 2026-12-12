@@ -1,4 +1,4 @@
-import { WeiboContact, type WeiboReaction } from "@/types/im";
+import { WeiboContact, type WeiboMessage, type WeiboReaction } from "@/types/im";
 import type {
   ContactsResponse,
   MessagesResponse,
@@ -40,7 +40,7 @@ function assertIdentity(payload: Record<string, unknown>, expectedAccountId?: st
   }
 }
 
-function assertMessageList(messages: unknown) {
+function assertMessageList(messages: unknown): asserts messages is WeiboMessage[] {
   if (!Array.isArray(messages) || messages.some(message => !message ||
       !["string", "number"].includes(typeof message.id) || !String(message.id))) {
     throw new ImTransportError("Invalid message list response", 502, "PROTOCOL_ERROR");
@@ -200,6 +200,51 @@ export async function fetchContacts(options?: {
     contacts: contactsList,
     upstream,
   };
+}
+
+export interface TimelinePage {
+  messages: WeiboMessage[];
+  older: string | null;
+  newer: string | null;
+}
+
+export async function fetchTimeline(accountId: string, conversationKey: string, messageId: string,
+  direction: "around" | "older" | "newer", signal: AbortSignal): Promise<TimelinePage | null> {
+  const query = new URLSearchParams({ accountId, conversationKey, messageId, direction });
+  const response = await fetch("/api/weibo/timeline?" + query, { signal });
+  if (!response.ok) {
+    const details = await extractErrorDetails(response);
+    throw new ImTransportError(details.message, response.status, details.code);
+  }
+  const payload = await response.json();
+  assertIdentity(payload, accountId, conversationKey);
+  const page = payload.page;
+  if (page === null) return null;
+  assertMessageList(page.messages);
+  if (![page.older, page.newer].every(cursor => cursor === null ||
+    (typeof cursor === "string" && /^[1-9]\d{0,18}$/.test(cursor)))) {
+    throw new ImTransportError("Invalid timeline cursor", 502, "PROTOCOL_ERROR");
+  }
+  return page;
+}
+
+export async function fetchQuoteRecord(accountId: string, conversationKey: string, messageId: string,
+  upstream: boolean, resolveReply: boolean, signal: AbortSignal): Promise<{ messages: WeiboMessage[]; inferredSourceId?: string }> {
+  const query = new URLSearchParams({ accountId, conversationKey, messageId, upstream: String(upstream), resolveReply: String(resolveReply) });
+  const response = await fetch("/api/weibo/quote-record?" + query, { signal });
+  if (!response.ok) {
+    const details = await extractErrorDetails(response);
+    throw new ImTransportError(details.message, response.status, details.code);
+  }
+  const payload = await response.json();
+  assertIdentity(payload, accountId, conversationKey);
+  assertMessageList(payload.messages);
+  const inferredSourceId = payload.inferredSourceId;
+  if (inferredSourceId !== undefined && (typeof inferredSourceId !== "string" ||
+    !/^[1-9]\d{0,18}$/.test(inferredSourceId) || BigInt(inferredSourceId) >= BigInt(messageId))) {
+    throw new ImTransportError("Invalid inferred source", 502, "PROTOCOL_ERROR");
+  }
+  return { messages: payload.messages, inferredSourceId };
 }
 
 export async function fetchMessages(params: {

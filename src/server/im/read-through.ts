@@ -8,6 +8,7 @@ import {
   filterAndNormalizeContacts,
   groupContactMessage,
   normalizeMessage,
+  quoteSourceId,
   referenceId,
 } from "@/server/weibo/normalize";
 import { getMessageBodyText, isImageAttachment, parseMessageContent } from "@/domain/im/message-content";
@@ -20,6 +21,10 @@ import {
   sanitizeErrorMessage,
 } from "@/server/weibo/errors";
 import { buildConversationKey } from "@/server/weibo/validation";
+import { storedMessage } from "@/server/store/messages";
+import { rememberQuoteSource } from "@/server/store/migrations/quote-sources";
+import { rememberOutgoingQuote } from "@/server/store/outgoing-quotes";
+import { getDatabase } from "@/server/store/db";
 import { recordUpstreamOutcome } from "@/server/observability/upstream-log";
 import type { ServerSession } from "@/server/weibo/session";
 import {
@@ -84,6 +89,17 @@ export async function invalidateContactSettings(accountId: string): Promise<void
   const scope = contactsScope(accountId);
   await Promise.allSettled([inflight.get(scope)]);
   lastFetchMs.delete(scope);
+}
+
+/** A confirmed upstream delivery must not turn into a retryable send when the local write fails. */
+export function saveOutgoingQuote(session: ServerSession, key: ConversationKey, replyId: string, sourceId: string) {
+  try {
+    return runInTransaction(() =>
+      rememberOutgoingQuote(getDatabase(), session.accountId, key, replyId, sourceId, session.ownUserId));
+  } catch {
+    console.warn("Could not save the acknowledged outgoing quote relationship");
+    return false;
+  }
 }
 
 export async function invalidateAfterSend(accountId: string, conversationKey: ConversationKey): Promise<void> {
@@ -176,7 +192,7 @@ function classifyFailure(error: unknown, hasLocalData: boolean): WeiboApiError {
 }
 
 function messageIdOf(raw: RawWeiboMsg): string {
-  return String(raw.id ?? raw.mid ?? "");
+  return referenceId(raw.id ?? raw.mid) ?? "";
 }
 
 export async function readGroupReactions(session: ServerSession, gid: string, mid: string) {
@@ -187,6 +203,65 @@ export async function readGroupReactions(session: ServerSession, gid: string, mi
   if (!message) throw new UpstreamProtocolError("未能回读这条消息的点赞状态");
   upsertMessages(session.accountId, `group:${gid}`, [toUpsert(message)], nowSeconds());
   return normalizeMessage(message).reactions ?? [];
+}
+
+/** Read one exact identity without advancing the timeline cursor or marking anything read. */
+export async function readQuoteRecord(session: ServerSession, key: ConversationKey, id: string, upstream: boolean, signal?: AbortSignal) {
+  adoptCookieNamespaces(session.accountId);
+  const ord = messageOrdFromId(id);
+  if (upstream) {
+    const rows = await fetchRawMessages(session.cookie, {
+      id: key.slice(key.indexOf(":") + 1), isGroup: key.startsWith("group:"),
+      maxMid: String(ord + BigInt(1)), count: 20, signal,
+    });
+    const match = rows.find(row => messageIdOf(row) === id);
+    if (match) {
+      // Use only the page supplied by the server. The numeric probe is not a known successor.
+      const records = rows.map(toUpsert);
+      runInTransaction(() => {
+        upsertMessages(session.accountId, key, records, nowSeconds());
+        const ords = records.map(row => row.ord);
+        mergeRange(session.accountId, key, { minOrd: ords.reduce(minOrd), maxOrd: ords.reduce(maxOrd), reachedStart: false });
+      });
+    }
+  }
+  const target = storedMessage(session.accountId, key, id);
+  if (!target) return [];
+  const range = findRangeContaining(session.accountId, key, ord);
+  const window = range && ord < BigInt("9223372036854775807")
+    ? selectMessageWindow(session.accountId, key, ord + BigInt(1), 20).filter(row => row.ord >= range.minOrd)
+    : [target];
+  const files = offlineAttachments(session.accountId, key, window.map(row => row.messageId));
+  return window.flatMap(row => {
+    const message = visibleMessage(row, session.ownUserId);
+    if (!message) return [];
+    const attachments = files.get(row.messageId);
+    if (attachments) message.offlineAttachments = attachments;
+    return [message];
+  });
+}
+
+/** Search only backwards from this reply. The final upstream page may straddle
+ * the cutoff. Never treat a short local window or a stalled cursor as proof. */
+export async function quoteHistoryRange(
+  session: ServerSession, key: `group:${string}`, replyId: string, since: number, signal: AbortSignal,
+) {
+  const ord = messageOrdFromId(replyId);
+  for (;;) {
+    signal.throwIfAborted();
+    const range = findRangeContaining(session.accountId, key, ord);
+    if (!range || range.reachedStart) return range;
+    const cursor = String(range.minOrd);
+    const oldest = storedMessage(session.accountId, key, cursor);
+    if (oldest && !oldest.summaryOnly && oldest.time > 0 && oldest.time < since) return range;
+    if (!oldest || oldest.summaryOnly || oldest.time <= 0) return null;
+    const result = await fetchAndStorePage(session, {
+      id: key.slice(6), isGroup: true, conversationKey: key,
+      maxMid: cursor, count: GROUP_HISTORY_PAGE_LIMIT, signal,
+    });
+    if (!result.reachedStart && (result.minOrd === null || result.minOrd >= range.minOrd)) return null;
+    if (!result.reachedStart) await delay(BACKFILL_PAGE_DELAY_MS);
+  }
 }
 
 function toUpsert(raw: RawWeiboMsg): MessageUpsert {
@@ -200,7 +275,7 @@ function toUpsert(raw: RawWeiboMsg): MessageUpsert {
     ord: messageOrdFromId(messageId),
     time: normalized.time ?? 0,
     rawJson: JSON.stringify(raw),
-    quoteSourceId: referenceId(raw.group_chat_xinfo?.source_mid),
+    quoteSourceId: quoteSourceId(raw),
     isRecalled: classifyMessage(raw) === "recalled",
     bodyText: bodyText.length > 0 ? bodyText : null,
     imageUrl: normalized.imageUrl ?? null,
@@ -211,7 +286,7 @@ function toUpsert(raw: RawWeiboMsg): MessageUpsert {
  * Read-time projection: raw record through the shared normalizer, then the store's own facts —
  * a recall never un-sets itself, and a body captured before the recall wins over the tombstone.
  */
-function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage | null {
+export function visibleMessage(row: StoredMessageRow, ownUserId?: string): WeiboMessage | null {
   const raw = JSON.parse(row.rawJson) as RawWeiboMsg;
   if (isBroadcastNotice(raw)) return null;
   let message = normalizeMessage(raw, ownUserId);
@@ -261,7 +336,7 @@ interface PageOutcome {
   overlapped: boolean;
 }
 
-async function fetchAndStorePage(
+export async function fetchAndStorePage(
   session: ServerSession,
   params: {
     id: string;
@@ -269,6 +344,8 @@ async function fetchAndStorePage(
     conversationKey: string;
     maxMid: string;
     count: number;
+    probe?: boolean;
+    signal?: AbortSignal;
   }
 ): Promise<PageOutcome> {
   const count = params.isGroup ? Math.min(params.count, GROUP_HISTORY_PAGE_LIMIT) : params.count;
@@ -276,8 +353,9 @@ async function fetchAndStorePage(
     id: params.id,
     isGroup: params.isGroup,
     maxMid: params.maxMid,
-    count,
+    count, signal: params.signal,
   });
+  params.signal?.throwIfAborted();
 
   const anchorOrd = params.maxMid === "0" ? null : messageOrdFromId(params.maxMid);
   // Some responses repeat the cursor record; `before` is excluded from the served window.
@@ -287,7 +365,7 @@ async function fetchAndStorePage(
       : rawMessages.filter((raw) => messageIdOf(raw) !== params.maxMid);
 
   const upserts = pageRecords.map(toUpsert);
-  const reachedStart = rawMessages.length < count;
+  const reachedStart = !params.probe && rawMessages.length < count;
 
   let pageMinOrd: bigint | null = null;
   let pageMaxOrd: bigint | null = null;
@@ -300,7 +378,7 @@ async function fetchAndStorePage(
   // mergeable with — the interval the cursor came from (ADR-0003 §range-merge). It is only sound
   // for a cursor the store can vouch for: an arbitrary caller id would fabricate an upper bound
   // and mark the gap below it as covered, which is exactly what D4 forbids.
-  const anchorIsKnown =
+  const anchorIsKnown = !params.probe &&
     anchorOrd !== null &&
     (findRangeContaining(session.accountId, params.conversationKey, anchorOrd) !== null ||
       hasMessage(session.accountId, params.conversationKey, params.maxMid));
@@ -722,7 +800,11 @@ function archiveMessageSnapshot(accountId: string, key: string, raw: RawWeiboMsg
     if (kind !== "chat") return;
     const segments = parseMessageContent(raw);
     // Some media summaries carry only a generic caption, without the attachment itself.
-    if (!segments.length || (Number(raw.media_type) > 0 && segments.every(segment => segment.kind === "text"))) return;
+    if (!segments.length || (Number(raw.media_type) > 0 && segments.every(segment => segment.kind === "text"))) {
+      const source = quoteSourceId(raw);
+      if (source) rememberQuoteSource(getDatabase(), accountId, key, messageIdOf(raw), source);
+      return;
+    }
   }
   const record = toUpsert(raw);
   if (upsertMessageSnapshot(accountId, key, record, now)) {

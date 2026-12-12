@@ -141,6 +141,8 @@ export const recordSchema = z
     message: messageBody,
     original: messageBody.nullable(),
     quote: id.nullable(),
+    // Older v1 readers ignore this optional evidence instead of promoting it to a protocol ID.
+    outgoingQuote: id.optional(),
     text: text.nullable(),
     image: text.nullable(),
     recalled: z.boolean(),
@@ -151,6 +153,7 @@ export const recordSchema = z
   })
   .refine(
     (r) =>
+      (!r.outgoingQuote || (r.outgoingQuote !== "0" && r.outgoingQuote !== r.id)) &&
       r.firstSeen <= r.lastSeen &&
       (r.message.id || r.message.mid) === r.id &&
       (!r.original || (r.original.id || r.original.mid) === r.id) &&

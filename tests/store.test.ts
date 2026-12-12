@@ -110,7 +110,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(12);
+    expect(latestSchemaVersion()).toBe(14);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -416,6 +416,8 @@ describe("recall reclassification migration", () => {
 
   /** Rewinds the recorded version so reopening the connection replays the repair migration. */
   function replayRepairMigration(): void {
+    getDatabase().exec("drop trigger verify_quote_receipt_insert; drop trigger verify_quote_receipt_update");
+    getDatabase().exec("drop trigger consume_pending_quote");
     getDatabase().exec("alter table messages drop column summary_only");
     getDatabase().exec("alter table messages drop column quote_source_id");
     getDatabase().exec("alter table messages drop column original_json");

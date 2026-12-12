@@ -2,6 +2,7 @@ import type { ConversationKey } from "@/types/api";
 import {
   buildContactsUrl,
   buildGroupMessagesUrl,
+  buildGroupMessageUrl,
   buildDirectMessagesUrl,
   buildGroupReadRequest,
   buildDirectMessageReadRequest,
@@ -9,7 +10,7 @@ import {
   verifyReadSuccess,
 } from "./protocol";
 import { nativeAirborneNotice, readGroupNotices } from "./group-notices";
-import { RawWeiboMsg, RawWeiboContact } from "./normalize";
+import { RawWeiboMsg, RawWeiboContact, matchesQuoteSender, referenceId } from "./normalize";
 import {
   UpstreamNetworkError,
   SessionExpiredError,
@@ -54,7 +55,9 @@ export async function fetchUpstreamJson(
   targetUrl: string,
   cookie: string,
   timeoutMilliseconds: number,
-  form?: URLSearchParams | FormData
+  form?: URLSearchParams | FormData,
+  readJson: (response: Response) => Promise<unknown> = response => response.json(),
+  signal?: AbortSignal
 ): Promise<unknown> {
   let response: Response;
   try {
@@ -69,9 +72,10 @@ export async function fetchUpstreamJson(
         ...(form && { Origin: "https://api.weibo.com" }),
         "User-Agent": DEFAULT_USER_AGENT,
       },
-      signal: AbortSignal.timeout(timeoutMilliseconds),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMilliseconds)]) : AbortSignal.timeout(timeoutMilliseconds),
     });
   } catch (fetchError: unknown) {
+    signal?.throwIfAborted();
     if (fetchError instanceof DOMException && fetchError.name === "TimeoutError") {
       throw new UpstreamTimeoutError();
     }
@@ -93,10 +97,53 @@ export async function fetchUpstreamJson(
   }
 
   try {
-    return await response.json();
+    return await readJson(response);
   } catch {
     throw new UpstreamNetworkError("Upstream returned non-JSON response");
   }
+}
+
+const messageIdFields = new Set(["id", "mid", "gid", "recipient_id", "from_uid", "sender_id", "source_mid", "source_msg_id"]);
+
+// Keep ordinary numbers compatible with existing consumers. Recover large integer IDs from
+// the original JSON token, and retain noncanonical tokens for the identifier validator to reject.
+function parseMessageJson(text: string, onDuplicateKeys?: () => void): unknown {
+  let parsedKeys = 0;
+  const result = JSON.parse(text, (key, value, context?: { source?: string }) => {
+    if (onDuplicateKeys && value && typeof value === "object" && !Array.isArray(value)) {
+      parsedKeys += Object.keys(value).length;
+    }
+    if (typeof value !== "number" || !messageIdFields.has(key)) return value;
+    if (Number.isSafeInteger(value) && String(value) === context?.source) return value;
+    return context?.source ?? value;
+  });
+  if (onDuplicateKeys) {
+    // In valid JSON only an object member name is followed by a colon. Match *all* string
+    // tokens, including values, so escaped quotes/colons inside a value cannot look like keys.
+    let wireKeys = 0;
+    for (const token of text.matchAll(/"(?:\\.|[^"\\])*"(\s*:)?/g)) {
+      if (token[1]) wireKeys++;
+    }
+    if (wireKeys !== parsedKeys) onDuplicateKeys();
+  }
+  return result;
+}
+
+async function readMessageJson(response: Response) {
+  return parseMessageJson(await response.text());
+}
+
+/** Known receipt envelopes may arrive as objects or serialized objects. An unreadable
+ * envelope cannot establish an exact relationship, even when the POST itself succeeded. */
+function receiptEnvelope(value: unknown): Record<string, unknown> | undefined {
+  if (value == null || value === "") return {};
+  if (typeof value === "string") {
+    let ambiguous = false;
+    try { value = parseMessageJson(value, () => { ambiguous = true; }); }
+    catch { return; }
+    if (ambiguous) return;
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
 }
 
 /** The two WebIM endpoints acknowledge sends with different message-id fields. */
@@ -105,8 +152,9 @@ export async function sendMessage(
   conversationKey: ConversationKey,
   text: string,
   attachment?: { fid: string; mediaType: 1 | 5 },
-  replyTo?: string
-): Promise<void> {
+  replyTo?: string,
+  ownUserId?: string
+): Promise<string | undefined> {
   const [kind, id] = conversationKey.split(":");
   const group = kind === "group";
   const url = group
@@ -134,17 +182,37 @@ export async function sendMessage(
     form.set("extensions", JSON.stringify({ clientid: "", ...reference }));
   }
 
-  const payload = await fetchUpstreamJson(url, cookie, 8000, form);
+  let ambiguousKeys = false;
+  const payload = await fetchUpstreamJson(url, cookie, 8000, form, replyTo
+    ? async response => parseMessageJson(await response.text(), () => { ambiguousKeys = true; })
+    : readMessageJson);
   checkBusinessError(payload);
   const receipt = payload as Record<string, unknown>;
-  const messageId = group ? receipt.mid : receipt.id;
+  const messageId = referenceId(group ? receipt.mid : receipt.id);
   const recipient = group ? receipt.gid : receipt.recipient_id;
-  const hasMessageId = typeof messageId === "string"
-    ? /^[1-9]\d*$/.test(messageId)
-    : typeof messageId === "number" && Number.isInteger(messageId) && messageId > 0;
-  if (!hasMessageId || (recipient !== undefined && String(recipient) !== id)) {
+  const successFlags: readonly unknown[] = [true, 1, "1", "true"];
+  const failed = [receipt.result, receipt.ok].some(flag => flag !== undefined && !successFlags.includes(flag));
+  if (!messageId || failed || (recipient !== undefined && referenceId(recipient) !== id)) {
     throw new UpstreamProtocolError("Weibo did not confirm delivery to this conversation");
   }
+
+  // Some acknowledgements confirm a send without identifying the conversation. Only bind
+  // a reply when the receipt itself confirms the destination and its identity is consistent.
+  if (ambiguousKeys || !replyTo || recipient === undefined || messageId === replyTo) return;
+  const aliases = [group ? receipt.id : receipt.mid, receipt.idstr];
+  if (aliases.some(alias => alias !== undefined && referenceId(alias) !== messageId)) return;
+  const annotations = receiptEnvelope(receipt.annotations);
+  const extensions = receiptEnvelope(receipt.extensions);
+  const groupInfo = receiptEnvelope(receipt.group_chat_xinfo);
+  const sourceMessage = receiptEnvelope(receipt.source_msg);
+  const fromUser = receiptEnvelope(receipt.from_user);
+  const sender = receiptEnvelope(receipt.sender);
+  if (!annotations || !extensions || !groupInfo || !sourceMessage || !fromUser || !sender) return;
+  if (matchesQuoteSender({ ...receipt, sender, from_user: fromUser }, ownUserId) === false) return;
+  const sources = [receipt.source_msg_id, groupInfo.source_mid, receipt.source_mid,
+    sourceMessage.id, sourceMessage.mid, annotations.source_msg_id, extensions.source_msg_id];
+  if (sources.some(source => source !== undefined && referenceId(source) !== replyTo)) return;
+  return messageId;
 }
 
 /**
@@ -152,7 +220,7 @@ export async function sendMessage(
  * `normalizeMessage` at read time, so normalization can change without a migration (ADR-0003).
  */
 export async function fetchRawContacts(cookie: string): Promise<RawWeiboContact[]> {
-  const payload = await fetchUpstreamJson(buildContactsUrl(), cookie, 8000);
+  const payload = await fetchUpstreamJson(buildContactsUrl(), cookie, 8000, undefined, readMessageJson);
   checkBusinessError(payload);
 
   const payloadRecord = payload as Record<string, unknown>;
@@ -176,6 +244,7 @@ export async function fetchRawMessages(
     isGroup: boolean;
     maxMid: string;
     count: number;
+    signal?: AbortSignal;
   },
   timeoutMilliseconds = 8000
 ): Promise<RawWeiboMsg[]> {
@@ -183,8 +252,21 @@ export async function fetchRawMessages(
     ? buildGroupMessagesUrl(params.id, params.count, params.maxMid)
     : buildDirectMessagesUrl(params.id, params.count, params.maxMid);
 
-  const payload = await fetchUpstreamJson(targetUrl, cookie, timeoutMilliseconds);
+  const payload = await fetchUpstreamJson(targetUrl, cookie, timeoutMilliseconds, undefined, readMessageJson, params.signal);
   return extractMessages(payload, params.isGroup, params.id);
+}
+
+/** Detail may lack the history sender profile. Never overwrite a full history row with it. */
+export async function fetchGroupMessageDetail(cookie: string, gid: string, mid: string, signal?: AbortSignal) {
+  const payload = await fetchUpstreamJson(buildGroupMessageUrl(gid, mid), cookie, 8000, undefined, readMessageJson, signal);
+  checkBusinessError(payload);
+  const message = (payload as { message?: RawWeiboMsg }).message;
+  if (!message) return;
+  if (referenceId(message.gid) !== gid || referenceId(message.id ?? message.mid) !== mid ||
+    (message.mid !== undefined && referenceId(message.mid) !== mid)) {
+    throw new UpstreamProtocolError("Unexpected group message identity");
+  }
+  return message;
 }
 
 /** Only a group history response includes the upstream read boundary. */

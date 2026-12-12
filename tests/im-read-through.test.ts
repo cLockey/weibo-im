@@ -6,6 +6,7 @@ import {
   readContacts,
   readLatestMessages,
   readMessages,
+  readQuoteRecord,
   searchMessages,
   searchMessagesAsync,
   settleBackfillsForTests,
@@ -791,6 +792,52 @@ describe("contacts read-through", () => {
       const result = await readLatestMessages(SESSION, target);
       expect(result.newMessages[0]).toMatchObject({ id: reply.id, content: "reply", quote: { id: "1002", text: "same" } });
     } finally { vi.useRealTimers(); }
+  });
+
+  it("keeps a nested web excerpt unlinked when exact history returns both messages without a source ID", async () => {
+    const divider = "\n- - - - - - - - - - - - - - -\n";
+    const [first, next] = makeHistory(2);
+    const annotations = { send_from: "webchat", webchat: 1, clientid: "shared-test-client" };
+    const original = { ...first, annotations, content: "「@Sam:earlier note」" + divider + "blue folder" };
+    const reply = { ...next, annotations, content: "「@Alex:" + original.content + "」" + divider + "on the shelf" };
+    const upstream = installUpstream([original, reply]);
+
+    const page = await readQuoteRecord(SESSION, KEY, reply.id, true);
+    expect(page.find(row => row.id === original.id)?.content).toBe("blue folder");
+    expect(page.find(row => row.id === reply.id)?.quote).toEqual({ sender: "Alex", text: "blue folder" });
+    const cached = await readQuoteRecord(SESSION, KEY, reply.id, false);
+    expect(cached.find(row => row.id === reply.id)?.quote).toEqual({ sender: "Alex", text: "blue folder" });
+    expect(upstream.messageCalls()).toHaveLength(1);
+  });
+
+  it("retains the relation from an incomplete media summary across replacement and a database reopen", async () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "quote-store-"));
+    vi.stubEnv("WEIBO_IM_DB", path.join(temp, "messages.sqlite"));
+    resetStoreForTests();
+    useFrozenClock();
+    try {
+      const reply = makeHistory(1, 4)[0];
+      const group = contactRecord("101", 2, 0);
+      installUpstream([], { contacts: [{ ...group, message: {
+        ...reply, media_type: 1, content: "[图片]", annotations: { source_msg_id: "1002" },
+      } }] });
+      await readContacts(SESSION);
+      expect(countMessages(SESSION.accountId, KEY)).toBe(0);
+      advanceClock(4000);
+      installUpstream([], { contacts: [group] });
+      await readContacts(SESSION);
+      resetStoreForTests();
+      installUpstream([reply]);
+      const record = await readQuoteRecord(SESSION, KEY, reply.id, true);
+      expect(record.find(message => message.id === reply.id)?.quote?.id).toBe("1002");
+      expect(await readQuoteRecord(SESSION, "dm:101", reply.id, false)).toEqual([]);
+      expect(await readQuoteRecord({ ...SESSION, accountId: "uid:9002" }, KEY, reply.id, false)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      resetStoreForTests();
+      fs.rmSync(temp, { recursive: true });
+    }
   });
 
   it("archives the group snapshot before the first history read, including a same-ID recall", async () => {
