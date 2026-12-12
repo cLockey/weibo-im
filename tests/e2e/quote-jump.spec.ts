@@ -8,7 +8,7 @@ const msg = (id: number, text: string, sender = "Alex") => ({
 const reply = { ...msg(501, "reply"), quote: { id: "80", text: "original", sender: "" } };
 const envelope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
 
-test("emoticons survive previews and the last quote remains clickable above its return controls", async ({ page }) => {
+test("emoticons survive previews and the last quote returns to the reply", async ({ page }) => {
   await page.setViewportSize({ width: 760, height: 560 });
   const marker = "[/ee8194.png]";
   const retired = "[/retired.png]";
@@ -59,18 +59,74 @@ test("emoticons survive previews and the last quote remains clickable above its 
   await page.keyboard.press("Escape");
 
   await quote.click();
-  const nav = page.getByRole("group", { name: "聊天记录导航" });
-  const back = nav.getByRole("button", { name: "返回引用处" });
+  const back = page.getByRole("button", { name: "返回引用处" });
+  const latest = page.getByRole("button", { name: "回到最新" });
   await expect(back).toBeVisible();
-  const logBounds = (await page.getByRole("log").boundingBox())!;
-  expect((await nav.boundingBox())!.y).toBeGreaterThanOrEqual(logBounds.y + logBounds.height - 1);
   await quote.click({ trial: true });
   await back.click();
   await expect(page.getByTestId("message-501").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
-  await nav.getByRole("button", { name: "回到最新" }).click();
-  await expect(nav).toHaveCount(0);
+  await latest.click();
+  await expect(back).toHaveCount(0);
+  await expect(latest).toHaveCount(0);
   await expect(quote).toBeInViewport();
 });
+
+for (const viewport of [{ width: 1080, height: 720 }, { width: 840, height: 560 }]) {
+  test(`floating quote controls preserve reading space and position at ${viewport.width}px`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const original = { ...msg(80, "A · Meet at the library at 10"), isSelf: true };
+    const response = {
+      ...msg(100, "B · See you there"), isSelf: true,
+      quote: { id: original.id, text: original.text, sender: "Alex" },
+    };
+    const messages = Array.from({ length: 44 }, (_, i) => {
+      const id = i + 70;
+      if (id === 80) return original;
+      if (id === 100) return response;
+      return { ...msg(id, "Reading group · " + id), isSelf: true };
+    });
+    const contacts = SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact =>
+      ({ ...contact, unread_count: 0 }));
+    await setupDeterministicMocks(page, {
+      contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts },
+      messagesMap: { "101": { ...envelope, messages, hasMore: false, nextCursor: null } },
+    });
+    await page.goto("/");
+    const log = page.getByRole("log");
+    const back = page.getByRole("button", { name: "返回引用处" });
+    const latest = page.getByRole("button", { name: "回到最新" });
+    const origin = page.getByTestId("message-100");
+    const target = page.getByTestId("message-80");
+    const end = page.getByTestId("message-113");
+    await expect(end).toBeInViewport();
+    await expect(latest).toHaveCount(0);
+    const bounds = (await log.boundingBox())!;
+    await origin.evaluate(el => el.scrollIntoView({ block: "center" }));
+    await expect(latest).toBeVisible();
+    const y = (await origin.boundingBox())!.y;
+    await origin.getByTitle("定位原消息").click();
+    await expect(target.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+    await expect(target).toBeInViewport();
+    await expect(back).toBeVisible();
+    expect(await log.boundingBox()).toEqual(bounds);
+    const upper = (await back.boundingBox())!;
+    const lower = (await latest.boundingBox())!;
+    expect(upper.y + upper.height).toBeCloseTo(bounds.y + bounds.height - 60, 0);
+    for (const button of [upper, lower]) {
+      expect(button.x + button.width).toBeCloseTo(bounds.x + bounds.width - 24, 0);
+    }
+    expect(lower.y + lower.height).toBeCloseTo(bounds.y + bounds.height - 16, 0);
+    await back.click();
+    await expect(origin.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+    await expect.poll(async () => (await origin.boundingBox())!.y).toBeCloseTo(y, 0);
+    await expect(back).toHaveCount(0);
+    await latest.click();
+    await expect(end).toBeInViewport();
+    await expect(latest).toHaveCount(0);
+    await expect.poll(() => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1);
+    expect(await log.boundingBox()).toEqual(bounds);
+  });
+}
 
 test("keyboard readers can inspect a long draft quote, dismiss it and resume editing", async ({ page }) => {
   const lines = Array.from({ length: 24 }, (_, i) => "Line " + (i + 1));

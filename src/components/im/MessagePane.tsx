@@ -50,7 +50,7 @@ import {
   searchLoadedMessages,
   type SearchMatch,
 } from "@/domain/im/search";
-import { dayKeyOf, formatDayLabel } from "@/lib/utils";
+import { cn, dayKeyOf, formatDayLabel } from "@/lib/utils";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import { ImageViewerModal } from "./ImageViewerModal";
 import { MessageImageAccount, MessageImagesVisible } from "@/client/im/message-image";
@@ -1197,8 +1197,6 @@ export const MessagePane = React.memo(function MessagePane({
 
   const isGroup = contact.user.type === 2;
   const isMuted = contact.isMuted;
-  const showHistoryStatus = timeline.error || (timeline.loading && showLoadingHistory);
-  const showLatest = showScrollBottom || !!page || !!timeline.returnLabel;
 
   return (
     <MessageImageAccount value={accountId}>
@@ -1597,26 +1595,36 @@ export const MessagePane = React.memo(function MessagePane({
         </div>
       )}
 
-      {(showHistoryStatus || showLatest) && (
-        <div role="group" aria-label="聊天记录导航"
-          className="flex shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-1 border-t border-border px-3 py-1">
-          {showHistoryStatus && <div role="status" className="mr-auto text-sm">
-            {timeline.error ? <>聊天记录加载失败 <button onClick={() =>
-              timeline.error === "older" ? tryLoadHistory("retry") : loadNewer()}>重试</button></>
-              : <>{timeline.loading === "older" ? "正在加载更早消息…" : "正在加载更新消息…"} <button onClick={() => {
-                olderDemand.current.active = false;
-                olderDemand.current.requested = "";
-                timeline.cancel();
-              }}>取消</button></>}
-          </div>}
-          {timeline.returnLabel && <Button type="button" size="xs" variant="outline" onClick={handleReturn}>
-            {timeline.returnLabel}
-          </Button>}
-          {showLatest && <Button type="button" size="xs" variant="outline" onClick={handleScrollToBottom} title="回到最新消息">
-            <ChevronDown className="size-3.5 text-primary" />
-            {timeline.hasArrivals ? "有新消息 · 回到最新" : "回到最新"}
-          </Button>}
+      {(timeline.error || (timeline.loading && showLoadingHistory)) && (
+        <div role="status" className="absolute bottom-4 left-6 z-20 rounded-lg bg-background p-2 text-sm">
+          {timeline.error ? <>聊天记录加载失败 <button onClick={() =>
+            timeline.error === "older" ? tryLoadHistory("retry") : loadNewer()}>重试</button></>
+            : <>{timeline.loading === "older" ? "正在加载更早消息…" : "正在加载更新消息…"} <button onClick={() => {
+              olderDemand.current.active = false;
+              olderDemand.current.requested = "";
+              timeline.cancel();
+            }}>取消</button></>}
         </div>
+      )}
+      {timeline.returnLabel && (
+        <Button type="button" size="sm" variant="outline" onClick={handleReturn}
+          className="absolute right-6 bottom-15 z-20 rounded-full shadow-md">{timeline.returnLabel}</Button>
+      )}
+      {(showScrollBottom || page || timeline.returnLabel) && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={handleScrollToBottom}
+          title="回到最新消息"
+          className={cn(
+            "absolute right-6 bottom-4 z-20 rounded-full text-sm font-medium shadow-md select-none",
+            "hover:scale-105 active:scale-95"
+          )}
+        >
+          <ChevronDown className="h-3.5 w-3.5 text-primary" />
+          <span>{timeline.hasArrivals ? "有新消息 · 回到最新" : "回到最新"}</span>
+        </Button>
       )}
 
       <ImageViewerModal
