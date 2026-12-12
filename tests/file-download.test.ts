@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { NextRequest } from "next/server";
 import { GET as metadataRoute, POST as saveRoute } from "@/app/api/file/route";
 import {
@@ -12,7 +14,12 @@ import {
 } from "@/server/file-download/download-records";
 import { MAX_FILE_BYTES, safeFilename } from "@/server/file-download/service";
 import { validateFileRedirectUrl, validateFileUrl } from "@/server/file-download/validator";
-import { resetStoreForTests } from "@/server/store";
+import * as store from "@/server/store";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 const attachment = "https://upload.api.weibo.com/2/mss/msget?fid=known_file_42&source=209678993";
 const temporaryDirectories: string[] = [];
@@ -51,7 +58,7 @@ function saveRequest({
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  resetStoreForTests();
+  store.resetStoreForTests();
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -166,11 +173,117 @@ describe("file attachment download boundary", () => {
     expect(await responses[0].json()).toEqual(await responses[1].json());
   });
 
+  it.each([
+    ["record", "txt", "alternate", "FILE_RECORD_ERROR"],
+    ["record", "mp4", "other video", "FILE_RECORD_ERROR"],
+    ["swap", "txt", "alternate", "FILE_RECORD_ERROR"],
+    ["commit", "txt", "alternate", "FILE_RECORD_ERROR"],
+    ["commit", "mp4", "other video", "FILE_RECORD_ERROR"],
+    ["locked rollback", "txt", "alternate", "FILE_RECORD_ERROR"],
+    ["locked rollback", "mp4", "other video", "FILE_RECORD_ERROR"],
+    ["write", "mp4", "other video", "FILE_SAVE_ERROR"],
+    ["short", "txt", null, "FILE_SAVE_ERROR"],
+    ["sync", "txt", "alternate", "FILE_SAVE_ERROR"],
+    ["close", "txt", "alternate", "FILE_SAVE_ERROR"],
+  ])("protects local files during %s for %s and retries separately", async (fault, ext, replacement, code) => {
+    vi.stubEnv("WEIBO_COOKIE", "SUB=fixture");
+    const directory = temporaryDownloadDirectory();
+    const target = path.join(directory, `sample.${ext}`);
+    const held = path.join(directory, "held");
+    const replace = () => {
+      if (replacement === null) throw new Error("Unexpected replacement");
+      renameSync(target, held);
+      writeFileSync(target, replacement, { flag: "wx" });
+    };
+    const source = "original!";
+    const fetchMock = vi.fn(async () => new Response(source, {
+      headers: {
+        "content-type": ext === "mp4" ? "video/mp4" : "text/plain",
+        "content-disposition": `attachment; filename=sample.${ext}`,
+      },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    let blocker: DatabaseSync | undefined;
+    if (fault === "locked rollback") {
+      const database = path.join(directory, "records.sqlite");
+      vi.stubEnv("WEIBO_IM_DB", database);
+      store.resetStoreForTests();
+      store.getDatabase().exec("pragma busy_timeout = 0");
+      blocker = new DatabaseSync(database);
+    }
+    if (fault === "commit" || blocker) {
+      const db = store.getDatabase();
+      const exec = db.exec.bind(db);
+      const spy = vi.spyOn(db, "exec").mockImplementation((sql) => {
+        if (sql.toLowerCase() === "commit") {
+          spy.mockRestore();
+          replace();
+          exec(sql);
+          blocker?.exec("begin immediate");
+          return;
+        }
+        exec(sql);
+      });
+    } else if (fault === "record" || fault === "swap") {
+      const upsert = store.upsertDownloadedFile;
+      vi.spyOn(store, "upsertDownloadedFile").mockImplementationOnce((record, owner) => {
+        upsert(record, owner);
+        replace();
+        if (fault === "record") throw new Error("Registration failed");
+      });
+    } else {
+      const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      vi.mocked(open).mockImplementationOnce(async (...args) => {
+        const handle = await fs.open(...args);
+        const close = handle.close.bind(handle);
+        const fail = async () => {
+          if (fault === "write") await handle.write("part");
+          if (fault === "close") await close();
+          replace();
+          throw new Error(`Synthetic ${fault} failure`);
+        };
+        if (fault === "write") handle.writeFile = fail;
+        if (fault === "short") handle.writeFile = async () => { await handle.write("part"); };
+        if (fault === "sync") handle.sync = fail;
+        if (fault === "close") handle.close = fail;
+        return handle;
+      });
+    }
+
+    const failed = await Promise.all([saveRoute(saveRequest()), saveRoute(saveRequest())])
+      .finally(() => blocker?.close());
+    for (const response of failed) {
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code } });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    if (replacement !== null) {
+      expect(readFileSync(held, "utf8")).toBe(fault === "write" ? "part" : source);
+    }
+    expect(readFileSync(target, "utf8")).toBe(replacement ?? "part");
+    const statusUrl = "http://localhost/api/file?statusOnly=1&messageId=9201&url=" + encodeURIComponent(attachment);
+    const status = await metadataRoute(new NextRequest(statusUrl));
+    expect(await status.json()).toEqual({ ok: true, file: null, download: null });
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+    const owners = store.getDatabase().prepare("select account_id from backup_download_owners");
+    expect(owners.all()).toEqual([]);
+
+    const retry = await saveRoute(saveRequest());
+    const filename = `sample (1).${ext}`;
+    expect(await retry.json()).toMatchObject({ ok: true, file: { filename }, download: { status: "saved" } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(readFileSync(target, "utf8")).toBe(replacement ?? "part");
+    expect(readFileSync(path.join(directory, filename), "utf8")).toBe(source);
+    expect(store.getDownloadedFile("9201", attachment)?.filename).toBe(filename);
+    expect(owners.all()).toEqual([{ account_id: "uid:9001" }]);
+  });
+
   it("restores the real collision path after restart, then forgets a moved file", async () => {
     vi.stubEnv("WEIBO_COOKIE", "SUB=synthetic-download-cookie");
     const directory = temporaryDownloadDirectory();
     vi.stubEnv("WEIBO_IM_DB", path.join(directory, "records.sqlite"));
-    resetStoreForTests();
+    store.resetStoreForTests();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("saved bytes", {
       headers: {
         "content-type": "application/octet-stream",
@@ -180,7 +293,7 @@ describe("file attachment download boundary", () => {
 
     const saved = await saveRoute(saveRequest());
     expect((await saved.json()).file.filename).toBe("中文 报告 (最终)#1.bin");
-    resetStoreForTests();
+    store.resetStoreForTests();
 
     const statusUrl = "http://localhost/api/file?statusOnly=1&messageId=9201&url=" +
       encodeURIComponent(attachment);

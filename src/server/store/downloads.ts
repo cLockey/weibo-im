@@ -1,4 +1,5 @@
-import { getDatabase, runInTransaction } from "./db";
+import { getDatabase, resolveDatabasePath, runInTransaction } from "./db";
+import { storeGlobals } from "./globals";
 
 export interface DownloadedFileRecord {
   messageId: string;
@@ -32,6 +33,10 @@ function fromRow(row: DownloadedFileRow): DownloadedFileRecord {
   };
 }
 
+function downloadKey(messageId: string, attachmentUrl: string): string {
+  return JSON.stringify([resolveDatabasePath(), messageId, attachmentUrl]);
+}
+
 export function getDownloadedFile(
   messageId: string,
   attachmentUrl: string
@@ -41,6 +46,18 @@ export function getDownloadedFile(
     from downloaded_files
     where message_id = ? and attachment_url = ?
   `).get(messageId, attachmentUrl) as DownloadedFileRow | undefined;
+  const pending = storeGlobals().pendingDownloadDeletes;
+  if (pending?.size) {
+    const key = downloadKey(messageId, attachmentUrl);
+    const rejected = pending.get(key);
+    if (row && rejected && row.local_path === rejected.localPath && Number(row.saved_at) === rejected.savedAt) {
+      // Retry before returning any result. If still locked, propagate the error
+      // instead of treating the rejected download as a successful cache hit.
+      deleteDownloadedFile(fromRow(row));
+      return null;
+    }
+    pending.delete(key);
+  }
   return row ? fromRow(row) : null;
 }
 
@@ -73,8 +90,14 @@ export function upsertDownloadedFile(record: DownloadedFileRecord, owner?: strin
   });
 }
 
-export function deleteDownloadedFile(messageId: string, attachmentUrl: string): void {
+/** A stale observation must not invalidate a later retry for the same attachment. */
+export function deleteDownloadedFile(record: DownloadedFileRecord): void {
+  const pending = storeGlobals().pendingDownloadDeletes ??= new Map();
+  const key = downloadKey(record.messageId, record.attachmentUrl);
+  pending.set(key, { localPath: record.localPath, savedAt: record.savedAt });
   getDatabase().prepare(`
-    delete from downloaded_files where message_id = ? and attachment_url = ?
-  `).run(messageId, attachmentUrl);
+    delete from downloaded_files
+    where message_id = ? and attachment_url = ? and local_path = ? and saved_at = ?
+  `).run(record.messageId, record.attachmentUrl, record.localPath, record.savedAt);
+  pending.delete(key);
 }

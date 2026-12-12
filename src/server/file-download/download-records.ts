@@ -1,15 +1,17 @@
 import { spawn } from "node:child_process";
-import { lstat, unlink } from "node:fs/promises";
+import { lstatSync } from "node:fs";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import {
   deleteDownloadedFile,
   getDownloadedFile,
+  runInTransaction,
   type DownloadedFileRecord,
   upsertDownloadedFile,
 } from "@/server/store";
 import { InvalidParamsError, WeiboApiError } from "@/server/weibo/errors";
 import { validateFileUrl } from "./validator";
-import { downloadDirectory, downloadFile, saveDownloadedFile } from "./service";
+import { downloadDirectory, downloadFile, saveDownloadedFile, type SavedFile } from "./service";
 
 export interface DownloadIdentity {
   accountId?: string;
@@ -93,10 +95,23 @@ export async function findValidDownload(
     }
   }
   if (!valid) {
-    deleteDownloadedFile(identity.messageId, identity.attachmentUrl);
+    deleteDownloadedFile(record);
     return null;
   }
   return record;
+}
+
+function assertDownloadDestination(saved: SavedFile): void {
+  const current = lstatSync(saved.localPath, { bigint: true });
+  if (
+    !current.isFile() ||
+    current.dev !== saved.identity.dev ||
+    current.ino !== saved.identity.ino ||
+    current.birthtimeNs !== saved.identity.birthtimeNs ||
+    current.size !== BigInt(saved.byteLength)
+  ) {
+    throw new Error("Download destination changed during registration");
+  }
 }
 
 async function performDownload(
@@ -118,13 +133,22 @@ async function performDownload(
     savedAt: Date.now(),
   };
   try {
-    upsertDownloadedFile(record, identity.accountId);
+    runInTransaction(() => {
+      upsertDownloadedFile(record, identity.accountId);
+      // Acquiring SQLite's write lock can take seconds. Check after that wait, while
+      // both rows can still roll back. This check never authorizes a filesystem delete.
+      assertDownloadDestination(saved);
+    });
+    // SQLite cannot lock a directory entry. Detect a swap during COMMIT before
+    // returning success, and retract only this registration (including its owner).
+    try {
+      assertDownloadDestination(saved);
+    } catch (error) {
+      deleteDownloadedFile(record);
+      throw error;
+    }
   } catch {
-    // Never report a durable download when its recovery record could not be committed. The file
-    // was created by this request with exclusive-create, so rolling it back cannot remove a user
-    // file that predated the request.
-    await unlink(saved.localPath).catch(() => undefined);
-    throw new WeiboApiError("无法保存下载记录，请重试", 500, "FILE_RECORD_ERROR");
+    throw new WeiboApiError("无法保存下载记录，文件可能已在下载目录中，请检查后重试", 500, "FILE_RECORD_ERROR");
   }
   return record;
 }
