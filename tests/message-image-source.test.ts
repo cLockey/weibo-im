@@ -88,7 +88,9 @@ describe("account-scoped image acquisition", () => {
       if (options?.body instanceof FormData) {
         const uploaded = options.body.get("blob") as File;
         expect(new Uint8Array(await uploaded.arrayBuffer())).toEqual(bytes);
-        expect(uploaded.name).toBe("local." + format);
+        const uploadFormat = format === "apng" ? "png" : format;
+        expect(uploaded.name).toBe("local." + uploadFormat);
+        expect(uploaded.type).toBe("image/" + uploadFormat);
         return Response.json({ fid: "123" });
       }
       return new Response(bytes, { headers: { "content-type": "application/octet-stream" } });
