@@ -19,7 +19,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
   const [page, setPage] = useState<TimelinePage | null>(null);
   const [stack, setStack] = useState<Frame[]>([]);
   const [loading, setLoading] = useState<"older" | "newer" | null>(null);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<"older" | "newer" | null>(null);
   const request = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => request.current?.abort(), []);
 
@@ -27,7 +27,7 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     request.current?.abort();
     request.current = null;
     setLoading(null);
-    setError(false);
+    setError(null);
   }, []);
 
   const visit = useCallback(async (id: string, origin?: ReadingPosition, signal?: AbortSignal) => {
@@ -66,18 +66,18 @@ export function useTimeline(accountId: string, key: string | null, live: WeiboMe
     const task = new AbortController();
     request.current = task;
     setLoading(direction);
-    setError(false);
+    setError(null);
     try {
       const result = await fetchTimeline(accountId, key, cursor, direction, task.signal);
       if (task.signal.aborted) return;
       if (!result || result[direction] === cursor) {
-        setError(true);
+        setError(direction);
         return;
       }
       setPage({ ...page, messages: mergeMessages(page.messages, result.messages),
         [direction]: result[direction] });
     } catch {
-      if (!task.signal.aborted) setError(true);
+      if (!task.signal.aborted) setError(direction);
     } finally {
       if (request.current === task) {
         request.current = null;

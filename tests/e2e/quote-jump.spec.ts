@@ -56,6 +56,74 @@ for (const recovered of [false, true]) {
   });
 }
 
+test("one quote scroll keeps the original anchor through two short pages", async ({ page }) => {
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ...envelope, messages: [reply], hasMore: false, nextCursor: null,
+  } } });
+  await timeline(page);
+  await page.route("**/api/weibo/quote-record?*", route => route.fulfill({ json: {
+    ...envelope, ok: true, messages: [msg(80, "original")],
+  } }));
+  await page.route("**/api/weibo/timeline?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("direction") !== "older") return route.fallback();
+    const cursor = Number(params.get("messageId"));
+    const first = cursor === 56 ? 55 : 47;
+    return route.fulfill({ json: { ...envelope, ok: true, page: {
+      messages: Array.from({ length: cursor - first + 1 }, (_, i) => msg(first + i, "neighbor " + (first + i), "Other")),
+      older: first === 55 ? "55" : null, newer: String(cursor),
+    } } });
+  });
+  await page.goto("/");
+  await page.getByTestId("message-501").getByRole("button", { name: "original" }).click();
+  await expect(page.getByTestId("message-80")).toBeInViewport();
+  const before = await page.getByRole("log").evaluate(el => {
+    el.scrollTop = 0;
+    const y = el.querySelector('[data-testid="message-56"]')!.getBoundingClientRect().top;
+    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -240 }));
+    return y;
+  });
+  await expect(page.getByTestId("message-47")).toBeAttached();
+  expect(Math.abs((await page.getByTestId("message-56").boundingBox())!.y - before)).toBeLessThan(2);
+});
+
+test("automatic older pages after a quote retain the reader on failure and retry the same cursor", async ({ page }) => {
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ...envelope, messages: [reply], hasMore: false, nextCursor: null,
+  } } });
+  await timeline(page);
+  const calls: string[] = [];
+  await page.route("**/api/weibo/quote-record?*", route => route.fulfill({ json: {
+    ...envelope, ok: true, messages: [msg(80, "original")],
+  } }));
+  await page.route("**/api/weibo/timeline?*", route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get("direction") !== "older") return route.fallback();
+    calls.push(params.get("messageId")!);
+    if (calls.length === 1) return route.fulfill({ status: 503, json: { ok: false } });
+    return route.fallback();
+  });
+  await page.goto("/");
+  await page.getByTestId("message-501").getByRole("button", { name: "original" }).click();
+  await expect(page.getByTestId("message-80")).toBeInViewport();
+  const up = () => page.getByRole("log").evaluate(el => {
+    el.scrollTop = 0;
+    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -200 }));
+  });
+  await up();
+  const retry = page.getByRole("button", { name: "重试", exact: true });
+  await expect(retry).toBeVisible();
+  await up();
+  await expect(page.getByTestId("message-56")).toBeInViewport();
+  expect(calls).toEqual(["56"]);
+  await retry.click();
+  await expect(page.getByTestId("message-55")).toBeAttached();
+  expect(calls).toEqual(["56", "56"]);
+  await expect(retry).toHaveCount(0);
+  await page.getByRole("button", { name: "返回引用处" }).click();
+  await expect(page.getByTestId("message-501")).toBeInViewport();
+});
+
 test("a protocol reference loads the exact source past identical messages and scrolls it into view", async ({ page }) => {
   const messages = Array.from({ length: 245 }, (_, index) => msg(200 + index, "filler"));
   await setupDeterministicMocks(page, {
@@ -165,7 +233,10 @@ test("a unique long excerpt jumps once without making the inferred relationship 
   await expect(page.getByTestId("message-79")).toBeVisible();
   await expect(page.getByTestId("message-81")).toBeVisible();
   await expect(page.getByTestId("message-200")).toHaveCount(0);
-  await page.getByRole("button", { name: "加载更早消息", exact: true }).click();
+  await page.getByRole("log").evaluate(el => {
+    el.scrollTop = 0;
+    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -240 }));
+  });
   await expect(page.getByTestId("message-55")).toBeVisible();
   await page.getByTestId("load-newer").click();
   await expect(page.getByTestId("message-105")).toBeVisible();

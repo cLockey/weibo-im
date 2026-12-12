@@ -37,8 +37,11 @@ function getReadErrorIndicator(page: Page) {
   return page.getByTestId("read-error");
 }
 
-function getLoadHistoryButton(page: Page) {
-  return page.getByTestId("load-history");
+async function requestOlder(page: Page) {
+  await page.getByRole("log").evaluate(el => {
+    el.scrollTop = 0;
+    el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -240 }));
+  });
 }
 
 function getUnreadDivider(page: Page) {
@@ -248,8 +251,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(groupOneItem).toBeVisible();
     await expect(getMessageItem(page, "1001")).toBeVisible();
 
-    const loadHistoryButton = getLoadHistoryButton(page);
-    await loadHistoryButton.click();
+    await requestOlder(page);
 
     const groupTwoItem = getConversationItem(page, true, "202");
     await groupTwoItem.click();
@@ -590,11 +592,10 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(firstMessage).toBeVisible();
     await expect(secondMessage).toBeVisible();
 
-    const loadHistoryButton = getLoadHistoryButton(page);
     const historyResponsePromise = page.waitForResponse((response) =>
       response.url().includes("/api/weibo/messages") && response.url().includes("maxMid")
     );
-    await loadHistoryButton.click();
+    await requestOlder(page);
     await historyResponsePromise;
 
     const earlierMessage = getMessageItem(page, "5000");
