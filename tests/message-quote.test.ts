@@ -37,4 +37,17 @@ describe("quoted messages", () => {
     expect(normalizeMessage({ gid: "1", content: wire, annotations: { source_msg_id: "7" } })).toMatchObject({ quote, content: "next" });
     expect(splitGroupReply("ordinary 「quoted」 text")).toBeUndefined();
   });
+
+  it("keeps the outer label separate from nested labels and arbitrary mentions", () => {
+    const divider = "」\n- - - - - - - - - - - - - - -\n";
+    const parent = "「@Lee: earlier" + divider + "@Sam answer";
+    const reply = "「@Alex： " + parent + divider + "@Kim: thanks";
+    expect(splitGroupReply(reply)).toEqual({
+      quote: { sender: "Alex", text: "@Sam answer" },
+      bodies: [parent, " " + parent],
+      reply: "@Kim: thanks",
+    });
+    expect(splitGroupReply("「@Alex question: 1" + divider + "@Kim: thanks")?.quote)
+      .toEqual({ sender: "", text: "@Alex question: 1" });
+  });
 });

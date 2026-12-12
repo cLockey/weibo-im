@@ -52,6 +52,57 @@ afterEach(async () => {
 });
 
 describe("group excerpt recovery", () => {
+  const bare = (body: string, reply: string) => quote(body, reply).replace("「@Alex:", "「");
+
+  it.each(["@Alex thanks", "@Sam: thanks", "Thanks"])("ignores freely chosen mentions in %s", async words => {
+    const reply = { ...response, content: bare(text, words), from_uid: "42" };
+    upstream([original, reply], reply);
+    expect(await lookup()).toMatchObject({ inferredSourceId: original.id });
+    upstream([original, row(81, text, "Sam"), reply], reply);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it.each([":", ": ", "：", "： "])("uses only the signed excerpt with separator %s", async separator => {
+    const reply = row(90, bare("@Alex" + separator + text, "@Sky: thanks"), "Kai");
+    const nested = row(80, quote("First", text, "Sky"));
+    upstream([row(70, text, "Sky"), nested, reply], reply);
+    const result = await lookup();
+    expect(result.inferredSourceId).toBe(nested.id);
+    expect(result.messages[0].quote).toEqual({ sender: "Alex", text });
+    upstream([row(70, text), nested, reply], reply);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it("counts all complete spellings once per message, preserving meaningful spaces", async () => {
+    const reply = row(90, quote(" " + text, "Thanks"));
+    upstream([row(82, text.replace(" ", "  ")), reply], reply);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    upstream([row(81, " " + text), reply], reply);
+    expect(await lookup()).toMatchObject({ inferredSourceId: row(81, "").id });
+    upstream([original, row(81, " " + text), reply], reply);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it("matches a reply's own complete words across senders and rejects mixed-form duplicates", async () => {
+    const reply = row(90, bare(text, "@Someone else"));
+    const nested = row(80, quote(quote("First", "Second"), text), "Sam");
+    upstream([nested, reply], reply);
+    expect(await lookup()).toMatchObject({ inferredSourceId: nested.id });
+    upstream([row(70, text), nested, reply], reply);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    upstream([row(70, quote("Other", text)), nested, reply], reply);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  it("does not match a suffix, an inner quote, or a partial expanded chain", async () => {
+    const reply = row(90, bare(text, "Thanks"));
+    upstream([row(75, "prefix " + text), row(80, quote(text, "different")), reply], reply);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    const expanded = row(90, bare(quote("Other", text), "Thanks"));
+    upstream([original, row(80, quote("First", text)), expanded], expanded);
+    expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
   it("uses the entire expanded quote while measuring only the immediate parent's own words", async () => {
     const nested = quote(quote("First question", "Second question", "Lee"), text, "Kai");
     const reply = { ...response, content: quote(nested, "Thanks") };
@@ -134,7 +185,7 @@ describe("group excerpt recovery", () => {
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
   });
 
-  it.each(["[图片]", text + "…", "https://example.com/a/very/long/document"])("rejects weak evidence %s", async body => {
+  it.each(["[图片]", "图片", "视频", "文件", "链接", "微博", text + "…", "https://example.com/a/very/long/document"])("rejects weak evidence %s", async body => {
     const reply = row(90, quote(body, "Thanks"));
     upstream([row(80, body), reply], reply);
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
@@ -185,7 +236,7 @@ describe("long excerpts across days", () => {
   const reply = { ...row(90, quote(body, "Any news?").replace("「@Alex:", "「")), from_uid: uid };
   const detail = { ...reply, from_user: undefined };
 
-  it("uses the same verified sender ID across history and detail without persisting the inference", async () => {
+  it("allows a different author for a bare quote without persisting the inference", async () => {
     const another = { ...reply, id: row(44, "").id, from_uid: "99", time: reply.time - 40 };
     upstream([earlier, parent, another, reply], detail);
     const result = await lookup();
@@ -194,13 +245,13 @@ describe("long excerpts across days", () => {
     expect(storedMessage(session.accountId, key, reply.id)?.quoteSourceId).toBeNull();
     upstream([earlier, parent, another], another);
     const other = await lookupQuote(session, key, another.id, true, true, new AbortController().signal);
-    expect(other).not.toHaveProperty("inferredSourceId");
+    expect(other).toMatchObject({ inferredSourceId: parent.id });
   });
 
   it.each([
-    { from_uid: "99" }, { from_uid: undefined }, { sender_id: "99" },
+    { sender_id: "99" },
     { from_user: { id: "99", screen_name: "Alex" } }, { media_type: 1 },
-  ])("rejects absent, conflicting or unusable source evidence %j", async change => {
+  ])("rejects conflicting or unusable source evidence %j", async change => {
     upstream([earlier, { ...parent, ...change }, reply], detail);
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
   });
@@ -217,7 +268,7 @@ describe("long excerpts across days", () => {
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
   });
 
-  it("checks UID and uniqueness for unattributed short self-quotes", async () => {
+  it("allows a unique short unattributed quote", async () => {
     const short = { ...reply, content: reply.content.replace(body, text) };
     upstream([{ ...parent, time: reply.time - 60, content: text }, short], short);
     expect(await lookup()).toMatchObject({ inferredSourceId: parent.id });

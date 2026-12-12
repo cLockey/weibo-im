@@ -1,4 +1,4 @@
-import { splitGroupReply } from "@/domain/im/message-quote";
+import { groupReplyDivider, ownMessageText, splitGroupReply } from "@/domain/im/message-quote";
 import { classifyMessage } from "@/domain/im/message-kind";
 import type { ConversationKey } from "@/types/api";
 import { findRangeContaining } from "@/server/store/ranges";
@@ -19,34 +19,33 @@ const HISTORY_SECONDS = 90 * 24 * 60 * 60;
 
 // Exclude non-text placeholders and incomplete excerpts, regardless of length.
 function comparable(text: string) {
-  return text.trim() && !/^(?:\[(?:图片|视频|文件|语音|消息|表情|动画表情)\]|https?:\/\/\S+)$/iu.test(text.trim()) &&
-    !/(?:…|\.{3})\s*$/u.test(text);
+  const trimmed = text.trim();
+  const label = trimmed.replace(/^\[(.+)\]$/u, "$1");
+  return trimmed && !/^(?:图片|视频|文件|语音|消息|表情|动画表情|微博|链接)$/u.test(label) &&
+    !/^https?:\/\/\S+$/iu.test(trimmed) && !/(?:…|\.{3})$/u.test(trimmed);
 }
 
-type Author = { name: string } | { uid: string };
-
-function quoteAuthor(sender: string, detail: RawWeiboMsg): Author | undefined {
-  if (sender.trim()) return { name: sender };
-  // A bare excerpt doesn't identify its author. Only consider the same-UID case,
-  // requiring uniqueness across ALL authors, including rows with missing profiles.
-  if (sender) return;
-  const uid = referenceId(detail.from_uid ?? detail.sender_id);
-  if (uid && matchesQuoteSender(detail, uid)) return { uid };
+function consistentSender(raw: RawWeiboMsg, other = raw) {
+  const uid = referenceId(raw.from_uid ?? raw.sender_id ?? raw.from_user?.id ?? raw.sender?.id ??
+    other.from_uid ?? other.sender_id ?? other.from_user?.id ?? other.sender?.id);
+  return matchesQuoteSender(raw, uid) !== false && matchesQuoteSender(other, uid) !== false;
 }
 
-function uniqueParent(rows: StoredMessageRow[], author: Author, quotedBody: string) {
-  if ("uid" in author && rows.length !== 1) return;
+function uniqueParent(rows: StoredMessageRow[], author: string, bodies: string[]) {
+  const matches = (text: string) => bodies.includes(text) || bodies.includes(ownMessageText(text));
   let match: StoredMessageRow | undefined;
   for (const row of rows) {
     const raw: RawWeiboMsg = JSON.parse(row.originalJson ?? row.rawJson);
-    if ("name" in author) {
+    const fullMatch = matches(body(raw));
+    if (!fullMatch && !(row.preservedText && matches(row.preservedText))) continue;
+    if (author) {
       const names = [raw.sender_screen_name, raw.from_user?.screen_name, raw.sender?.screen_name].filter(Boolean);
-      if (names.length && !names.includes(author.name)) continue;
-      if (!names.length || names.some(name => name !== author.name)) return;
-    } else if (!matchesQuoteSender(raw, author.uid)) return;
+      if (names.length && !names.includes(author)) continue;
+      if (!names.length || names.some(name => name !== author)) return;
+    }
     if (match || row.summaryOnly || row.isRecalled || classifyMessage(raw) !== "chat" ||
       raw.media_type || raw.fids?.length || raw.imageUrl || raw.url_objects?.length ||
-      !raw.time || body(raw) !== quotedBody || referenceId(raw.id ?? raw.mid) !== row.messageId) return;
+      !raw.time || !fullMatch || !consistentSender(raw) || referenceId(raw.id ?? raw.mid) !== row.messageId) return;
     match = row;
   }
   return match;
@@ -81,8 +80,6 @@ export async function lookupQuote(
     reply.quote?.sender !== parsed.quote.sender || reply.quote.text !== parsed.quote.text) return { messages };
 
   if (!comparable(parsed.quote.text)) return { messages };
-  const author = quoteAuthor(parsed.quote.sender, detail);
-  if (!author) return { messages };
 
   const replyTime = Number(detail.time);
   if (!Number.isSafeInteger(replyTime) || replyTime <= 0 || replyTime !== reply.time) return { messages };
@@ -90,15 +87,17 @@ export async function lookupQuote(
   const range = await quoteHistoryRange(session, `group:${gid}`, id, since, signal);
   if (!range) return { messages };
   signal.throwIfAborted();
-  const matches = await quoteTextMatches(session.accountId, key, id, parsed.quotedBody);
+  const matches = await quoteTextMatches(session.accountId, key, id, parsed.bodies, groupReplyDivider);
   const current = storedMessage(session.accountId, key, id);
   if (current?.quoteSourceId) return { messages: await read() };
   if (!current || current.summaryOnly || current.isRecalled) return { messages };
   const raw: RawWeiboMsg = JSON.parse(current.rawJson);
   if (current.time !== replyTime || raw.source_msg || body(raw) !== body(detail)) return { messages };
 
-  if ("uid" in author && !matchesQuoteSender(raw, author.uid)) return { messages };
-  const match = uniqueParent(matches, author, parsed.quotedBody);
+  // Verify history and detail describe the same reply. Its author and any
+  // mentions in the reply itself say nothing about the quoted sender.
+  if (!consistentSender(raw, detail)) return { messages };
+  const match = uniqueParent(matches, parsed.quote.sender, parsed.bodies);
   if (!match || match.ord < range.minOrd || match.time <= 0 || match.time > replyTime) return { messages };
 
   // WebIM pages can straddle the cutoff. An incidental older hit cannot

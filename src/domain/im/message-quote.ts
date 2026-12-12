@@ -2,26 +2,37 @@ import type { MessageQuote, WeiboMessage } from "@/types/im";
 import { getConversationPreview } from "./conversation";
 import { getMessageId, getMessageSenderName } from "./message";
 
-const divider = "」\n- - - - - - - - - - - - - - -\n";
+export const groupReplyDivider = "」\n- - - - - - - - - - - - - - -\n";
 
 export function quoteMessage(message: WeiboMessage): MessageQuote {
   const text = getConversationPreview(message) || (message.media_type === 1 ? "[图片]" : "[消息]");
   return { id: getMessageId(message), sender: getMessageSenderName(message), text };
 }
 
-export function splitGroupReply(content: string): { quote: MessageQuote; quotedBody: string; reply: string } | undefined {
-  if (!content.startsWith("「")) return;
-  const end = content.lastIndexOf(divider);
-  if (end <= 1 || end + divider.length >= content.length) return;
+function replyBoundary(content: string) {
+  if (!content.startsWith("「")) return -1;
+  const end = content.lastIndexOf(groupReplyDivider);
+  return end > 1 ? end : -1;
+}
+
+/** A reply can itself be quoted as either its full wire text or just its own words. */
+export function ownMessageText(content: string) {
+  const end = replyBoundary(content);
+  return end < 0 ? content : content.slice(end + groupReplyDivider.length);
+}
+
+export function splitGroupReply(content: string): { quote: MessageQuote; bodies: string[]; reply: string } | undefined {
+  const end = replyBoundary(content);
+  if (end < 0 || end + groupReplyDivider.length === content.length) return;
   const excerpt = content.slice(1, end);
-  const author = /^@([^:\n]{1,64}):/.exec(excerpt);
-  const quotedBody = excerpt.slice(author?.[0].length ?? 0);
-  // WebIM expands a reply chain inside the excerpt. Show just the immediate source's own reply.
-  const nestedEnd = quotedBody.startsWith("「") ? quotedBody.lastIndexOf(divider) : -1;
+  const author = /^@([^@:\s：]{1,64})[:：]/u.exec(excerpt);
+  const literal = excerpt.slice(author?.[0].length ?? 0);
+  // One space after the label may be formatting or part of the original.
+  // Check both spellings together so a collision cannot select either one.
+  const bodies = author && literal.startsWith(" ") ? [literal.slice(1), literal] : [literal];
   return {
-    // Keep the full chain for comparison. The card only renders its immediate parent.
-    quotedBody,
-    quote: { sender: author?.[1] ?? "", text: nestedEnd > 0 ? quotedBody.slice(nestedEnd + divider.length) : quotedBody },
-    reply: content.slice(end + divider.length),
+    bodies,
+    quote: { sender: author?.[1] ?? "", text: ownMessageText(bodies[0]) },
+    reply: content.slice(end + groupReplyDivider.length),
   };
 }

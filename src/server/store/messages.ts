@@ -320,14 +320,20 @@ export function searchPreservedText(
 
 /** Search every earlier local interval, including disconnected history. A capped result
  * cannot prove uniqueness. Include recalled and partial duplicates as negative evidence. */
-export async function quoteTextMatches(account: string, key: string, before: string, body: string) {
+export async function quoteTextMatches(account: string, key: string, before: string, bodies: string[], divider: string) {
   const limit = 32;
+  // One result per message even when several forms match. The caller validates
+  // the reply envelope and final divider before accepting any suffix hit.
+  const matches = (column: string) => `(${column}=needle.value or
+    (substr(${column},1,1)='「' and substr(${column},-length(? || needle.value))=? || needle.value))`;
   const query = {
     sql: `select conversation_key, ${SELECT_COLUMNS} from messages
       where account_id=? and conversation_key=? and message_ord < cast(? as integer)
-        and (preserved_text=? or coalesce(nullif(json_extract(raw_json,'$.content'),''),
-          json_extract(raw_json,'$.text'))=?) limit ?`,
-    bindings: [account, key, before, body, body, limit + 1],
+        and exists (select 1 from json_each(?) as needle where
+          ${matches("preserved_text")} or
+          ${matches("coalesce(nullif(json_extract(raw_json,'$.content'),''),json_extract(raw_json,'$.text'))")})
+        limit ?`,
+    bindings: [account, key, before, JSON.stringify(bodies), divider, divider, divider, divider, limit + 1],
   };
   const rows = await (searchFileDatabase(query) ?? querySearchRows(query));
   return rows.length > limit ? [] : rows.map(toStoredRow);
