@@ -7,6 +7,7 @@
  */
 
 import type { HighlightRange } from "@/domain/im/search";
+import { parseMessageTextRuns } from "@/domain/im/emoticon";
 import { classifyMessage, type MessageKind } from "@/domain/im/message-kind";
 import { getMessageId } from "@/domain/im/message";
 import type { WeiboMessage } from "@/types/im";
@@ -100,8 +101,23 @@ const ELLIPSIS = "…";
 export function buildSearchSnippet(text: string, ranges: HighlightRange[]): SearchSnippet {
   const flattened = text.replace(/[\r\n]/g, " ");
   const anchor = ranges.length > 0 ? ranges[0].start : 0;
-  const start = Math.max(0, Math.min(anchor - SNIPPET_LEAD, Math.max(0, flattened.length - SNIPPET_LENGTH)));
-  const end = Math.min(flattened.length, start + SNIPPET_LENGTH);
+  let start = Math.max(0, Math.min(anchor - SNIPPET_LEAD, Math.max(0, flattened.length - SNIPPET_LENGTH)));
+  let end = Math.min(flattened.length, start + SNIPPET_LENGTH);
+  // An excerpt boundary may fall inside a marker (or a two-unit Unicode character).
+  if ((start || end < flattened.length) && flattened.includes("[")) {
+    let position = 0;
+    for (const run of parseMessageTextRuns(flattened)) {
+      const next = position + (run.kind === "emoticon" ? run.marker.length : run.text.length);
+      if (run.kind === "emoticon") {
+        if (position < start && start < next) start = position;
+        if (position < end && end < next) end = next;
+      }
+      if (next >= end) break;
+      position = next;
+    }
+  }
+  if ((flattened.codePointAt(start - 1) ?? 0) > 0xffff) start--;
+  if ((flattened.codePointAt(end - 1) ?? 0) > 0xffff) end++;
   const prefix = start > 0 ? ELLIPSIS : "";
   const suffix = end < flattened.length ? ELLIPSIS : "";
   const offset = prefix.length - start;

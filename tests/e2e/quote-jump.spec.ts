@@ -8,6 +8,112 @@ const msg = (id: number, text: string, sender = "Alex") => ({
 const reply = { ...msg(501, "reply"), quote: { id: "80", text: "original", sender: "" } };
 const envelope = { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" };
 
+test("emoticons survive previews and the last quote remains clickable above its return controls", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 560 });
+  const marker = "[/ee8194.png]";
+  const retired = "[/retired.png]";
+  const original = msg(500, `Survey\n${marker} https://example.org/a ${retired}`);
+  const last = { ...msg(501, "Reply " + marker), quote: { id: original.id, text: original.text, sender: "Alex" } };
+  const contacts = SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact => contact.user.id !== "101" ? contact : {
+    ...contact, message: last, unread_count: 0,
+  });
+  await setupDeterministicMocks(page, {
+    contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts },
+    messagesMap: { "101": { ...envelope, hasMore: false, nextCursor: null, messages: [
+      ...Array.from({ length: 20 }, (_, i) => msg(450 + i, "Earlier message " + i)), original, last,
+    ] } },
+  });
+  await page.route("**/api/avatar?url=*retired.png", route => route.fulfill({ status: 404 }));
+  await page.goto("/");
+
+  const body = page.getByTestId("message-500");
+  const quote = page.getByTestId("message-501").getByTitle("定位原消息");
+  const source = await body.getByAltText(marker).getAttribute("src");
+  expect(source).toContain("ee8194.png");
+  await expect(body.getByRole("link")).toHaveAttribute("href", "https://example.org/a");
+  await expect(page.getByTestId("conversation-group-101").getByAltText(marker)).toHaveAttribute("src", source!);
+  await expect(quote.getByAltText(marker)).toHaveAttribute("src", source!);
+  await expect(quote.getByRole("link")).toHaveCount(0);
+
+  await body.hover();
+  await body.getByRole("button", { name: "引用回复" }).click();
+  const draft = page.getByRole("form", { name: "撰写消息" });
+  await expect(draft.getByAltText(marker)).toHaveAttribute("src", source!);
+  await expect(draft.getByRole("link")).toHaveCount(0);
+  await draft.getByRole("button", { name: "取消引用" }).click();
+
+  await page.getByTestId("message-search-toggle").click();
+  const input = page.getByTestId("message-search-input");
+  await input.fill("survey");
+  const result = page.getByTestId("message-search-result");
+  await expect(result.locator("mark")).toHaveText("Survey");
+  await expect(result.getByAltText(marker)).toHaveAttribute("src", source!);
+  await expect(result).toContainText(retired);
+  await expect(result.getByRole("link")).toHaveCount(0);
+  await input.fill("8194");
+  await expect(result).toHaveCount(2);
+  await expect(result.last().locator("mark").getByAltText(marker)).toHaveAttribute("src", source!);
+  await result.last().focus();
+  await page.keyboard.press("Enter");
+  await expect(body.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+  await page.keyboard.press("Escape");
+
+  await quote.click();
+  const nav = page.getByRole("group", { name: "聊天记录导航" });
+  const back = nav.getByRole("button", { name: "返回引用处" });
+  await expect(back).toBeVisible();
+  const logBounds = (await page.getByRole("log").boundingBox())!;
+  expect((await nav.boundingBox())!.y).toBeGreaterThanOrEqual(logBounds.y + logBounds.height - 1);
+  await quote.click({ trial: true });
+  await back.click();
+  await expect(page.getByTestId("message-501").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+  await nav.getByRole("button", { name: "回到最新" }).click();
+  await expect(nav).toHaveCount(0);
+  await expect(quote).toBeInViewport();
+});
+
+test("keyboard readers can inspect a long draft quote, dismiss it and resume editing", async ({ page }) => {
+  const lines = Array.from({ length: 24 }, (_, i) => "Line " + (i + 1));
+  const original = msg(500, lines.join("\n") + "\n[/ee8194.png]");
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ...envelope, messages: [original], hasMore: false, nextCursor: null,
+  } } });
+  await page.goto("/");
+  const editor = page.getByRole("textbox", { name: "消息内容" });
+  await editor.fill("Unfinished reply");
+  const row = page.getByTestId("message-500");
+  await row.hover();
+  await row.getByRole("button", { name: "引用回复" }).click();
+  await expect(editor).toBeFocused();
+  const cancel = page.getByRole("button", { name: "取消引用" });
+  const preview = page.getByRole("button", { name: "回复 Alex · 查看引用全文" });
+  await page.keyboard.press("Shift+Tab");
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(preview).toBeFocused();
+  await expect(preview).toHaveCSS("outline-style", "solid");
+  const tooltip = page.getByRole("tooltip");
+  await expect(tooltip).toBeVisible();
+  await expect(preview).toHaveAttribute("aria-describedby", (await tooltip.getAttribute("id"))!);
+  await expect(tooltip).toContainText("Line 24");
+  const whale = tooltip.getByAltText("[/ee8194.png]");
+  await expect(whale).not.toBeInViewport();
+  for (let i = 0; i < 4; i++) await page.keyboard.press("PageDown");
+  await expect(whale).toBeInViewport();
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toHaveCount(0);
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(tooltip).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(preview).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveText("Unfinished reply");
+});
+
 async function timeline(page: Page, target = msg(80, "original")) {
   await page.route("**/api/weibo/timeline?*", route => {
     const params = new URL(route.request().url()).searchParams;

@@ -6,9 +6,8 @@ import React from "react";
 import { Download, ExternalLink, FileArchive, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_POST_COVER, type MessageSegment, type TextSegment } from "@/domain/im/message-body";
-import type { MessageTextRun } from "@/domain/im/emoticon";
-import { highlightRanges, type HighlightRange } from "@/domain/im/search";
-import { splitTextByRanges } from "./message-presentation";
+import { highlightRanges } from "@/domain/im/search";
+import { HighlightedText, MessageInlineText } from "./MessageInlineText";
 import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
 import { weiboFileUrl } from "@/domain/im/message";
 import { originalImageSource, type MessageImageSource } from "@/domain/im/message-image";
@@ -26,34 +25,6 @@ import { TextActionMenu } from "./TextActionMenu";
  * upstream by `buildMessageBody`; this file only paints whatever it is handed, in order, and can
  * neither drop a segment nor let one suppress another.
  */
-
-interface HighlightedTextProps {
-  text: string;
-  ranges: HighlightRange[];
-}
-
-/** Wraps every matched run in a `<mark>`; renders plain text when there is nothing to mark. */
-export function HighlightedText({ text, ranges }: HighlightedTextProps) {
-  if (ranges.length === 0) {
-    return <>{text}</>;
-  }
-  return (
-    <>
-      {splitTextByRanges(text, ranges).map((run, runIndex) =>
-        run.highlighted ? (
-          <mark
-            key={runIndex}
-            className="rounded-xs bg-highlight px-0.5 text-highlight-foreground"
-          >
-            {run.text}
-          </mark>
-        ) : (
-          <React.Fragment key={runIndex}>{run.text}</React.Fragment>
-        )
-      )}
-    </>
-  );
-}
 
 /** Weibo image hosts reject cross-origin reads, so every remote image goes through the proxy. */
 function toProxiedUrl(rawUrl: string): string {
@@ -85,67 +56,9 @@ function CardThumbnail({ url, fallbackUrl, local, width, height }: {
   );
 }
 
-interface MessageEmoticonProps {
-  run: Extract<MessageTextRun, { kind: "emoticon" }>;
-}
-
-/** A missing/retired CDN asset falls back to the source token instead of a broken image. */
-function MessageEmoticon({ run }: MessageEmoticonProps) {
-  const [failed, setFailed] = React.useState(false);
-
-  if (failed) {
-    return <>{run.marker}</>;
-  }
-
-  return (
-    // eslint-disable-next-line @next/next/no-img-element -- proxied upstream emoticon.
-    <img
-      src={toProxiedUrl(run.url)}
-      alt={run.marker}
-      data-slot="message-emoticon"
-      loading="lazy"
-      decoding="async"
-      className="inline-block h-[18px] w-[18px] object-contain align-[-3px]"
-      onError={() => {
-        setFailed(true);
-      }}
-    />
-  );
-}
-
 function TextSegmentContent({ segment, query }: { segment: TextSegment; query: string }) {
-  const ranges = query ? highlightRanges(segment.text, query) : [];
-  if (!segment.runs) {
-    return <HighlightedText text={segment.text} ranges={ranges} />;
-  }
-
-  let offset = 0;
-  const children: React.ReactNode[] = [];
-  for (const run of segment.runs) {
-    const start = offset;
-    offset += run.kind === "emoticon" ? run.marker.length : run.text.length;
-    if (run.kind === "emoticon") {
-      children.push(<MessageEmoticon key={`${start}-${run.url}`} run={run} />);
-      continue;
-    }
-    const within = ranges.filter(range => range.end > start && range.start < offset)
-      .map(range => ({ start: Math.max(0, range.start - start), end: Math.min(offset, range.end) - start }));
-    const content = <HighlightedText text={run.text} ranges={within} />;
-    children.push(run.kind === "link" ? (
-      <a
-        key={start}
-        href={run.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-blue-700 hover:underline dark:text-blue-300"
-      >
-        {run.label && within.length > 0
-          ? <HighlightedText text={run.label} ranges={[{ start: 0, end: run.label.length }]} />
-          : run.label || content}
-      </a>
-    ) : <React.Fragment key={start}>{content}</React.Fragment>);
-  }
-  return <>{children}</>;
+  return <MessageInlineText text={segment.text} runs={segment.runs}
+    ranges={query ? highlightRanges(segment.text, query) : []} interactiveLinks />;
 }
 
 function downloadUrl(rawUrl: string, messageId: string, statusOnly = false): string {

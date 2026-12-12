@@ -12,7 +12,8 @@ import type { MessageKind } from "@/domain/im/message-kind";
 import { highlightRanges } from "@/domain/im/search";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
-import { HighlightedText, MessageSegments } from "./MessageSegments";
+import { HighlightedText, MessagePreviewText } from "./MessageInlineText";
+import { MessageSegments } from "./MessageSegments";
 import { MessageReactions } from "./MessageReactions";
 import { WeiboAvatar } from "./WeiboAvatar";
 
@@ -272,7 +273,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         </div>
         {message.quote && <button type="button" title="定位原消息" onClick={() => onOpenQuote(message)}
           className="mt-1 max-w-sm cursor-pointer rounded-md border-l-2 border-border bg-muted px-2 py-1 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground focus-visible:outline-ring">
-          <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}{message.quote.text}</span>
+          <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}<MessagePreviewText text={message.quote.text} /></span>
         </button>}
         {quoteFeedback}
         {!!message.reactions?.length && <MessageReactions reactions={message.reactions}
