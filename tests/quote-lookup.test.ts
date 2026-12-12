@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { lookupQuote } from "@/server/im/quote-lookup";
 import { resetStoreForTests } from "@/server/store/db";
+import { storeGlobals } from "@/server/store/globals";
 import { storedMessage, upsertMessages } from "@/server/store/messages";
 import { closeSearchWorker } from "@/server/store/search-worker";
 import type { RawWeiboMsg } from "@/server/weibo/normalize";
@@ -191,7 +192,10 @@ describe("group excerpt recovery", () => {
       expect(await lookup()).not.toHaveProperty("inferredSourceId");
     } finally {
       await closeSearchWorker();
+      // Reset reopens the configured database before the outer afterEach can run.
+      vi.unstubAllEnvs();
       resetStoreForTests();
+      expect(storeGlobals().dbPath).toBe(":memory:");
       rmSync(dir, { recursive: true, force: true });
     }
   });

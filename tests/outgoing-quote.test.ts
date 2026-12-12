@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/weibo/send/route";
 import { readContacts, readQuoteRecord } from "@/server/im/read-through";
 import { getDatabase, resetStoreForTests } from "@/server/store/db";
+import { storeGlobals } from "@/server/store/globals";
 import { storedMessage, upsertMessages } from "@/server/store/messages";
 
 const session = { accountId: "uid:19", ownUserId: "19", cookie: "fictional" };
@@ -47,10 +48,12 @@ describe("outgoing quote receipt", () => {
     store("20");
   });
   afterEach(() => {
-    resetStoreForTests();
+    // Reset reopens the configured database, so restore the Vitest environment first.
     vi.unstubAllEnvs();
+    resetStoreForTests();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    expect(storeGlobals().dbPath).toBe(":memory:");
     rmSync(directory, { recursive: true, force: true });
   });
 
