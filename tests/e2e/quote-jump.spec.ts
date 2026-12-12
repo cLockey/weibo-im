@@ -106,6 +106,7 @@ for (const viewport of [{ width: 1080, height: 720 }, { width: 840, height: 560 
     const y = (await origin.boundingBox())!.y;
     await origin.getByTitle("定位原消息").click();
     await expect(target.locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+    await expect(target.locator('[data-slot="message-bubble"]')).not.toBeFocused();
     await expect(target).toBeInViewport();
     await expect(back).toBeVisible();
     expect(await log.boundingBox()).toEqual(bounds);
@@ -125,6 +126,46 @@ for (const viewport of [{ width: 1080, height: 720 }, { width: 840, height: 560 
     await expect(latest).toHaveCount(0);
     await expect.poll(() => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1);
     expect(await log.boundingBox()).toEqual(bounds);
+
+    await test.step("keyboard focus follows the destination without changing the tab order", async () => {
+      const body = target.locator('[data-slot="message-bubble"]');
+      const quote = origin.getByTitle("定位原消息");
+      await origin.evaluate(el => el.scrollIntoView({ block: "center" }));
+      await origin.locator('[data-slot="message-bubble"]').focus();
+      await page.keyboard.press("Tab");
+      await expect(quote).toBeFocused();
+      const start = (await origin.boundingBox())!.y;
+      await page.keyboard.press("Enter");
+      await expect(body).toBeFocused();
+      await expect(log.locator(".ring-highlight")).toHaveCount(1);
+      const scroll = await log.evaluate(el => el.scrollTop);
+      await page.keyboard.press("Tab");
+      await expect(target.getByTitle("引用回复")).toBeFocused();
+      await expect(target).toBeInViewport();
+      expect(await log.evaluate(el => el.scrollTop)).toBe(scroll);
+      await page.keyboard.press("Shift+Tab");
+      await expect(body).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(page.getByTestId("message-79").getByTitle("点赞")).toBeFocused();
+      await end.getByTitle("点赞").focus();
+      await page.keyboard.press("Tab");
+      await expect(back).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(quote).toBeFocused();
+      expect((await origin.boundingBox())!.y).toBeCloseTo(start, 0);
+      await page.keyboard.press("Tab");
+      await expect(origin.getByTitle("引用回复")).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(quote).toBeFocused();
+      await end.getByTitle("点赞").evaluate(el => el.focus({ preventScroll: true }));
+      await page.keyboard.press("Tab");
+      await expect(latest).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(end.locator('[data-slot="message-bubble"]')).toBeFocused();
+      await expect(latest).toHaveCount(0);
+      expect(await log.boundingBox()).toEqual(bounds);
+      expect(await log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(1);
+    });
   });
 }
 
@@ -366,6 +407,97 @@ test("missing relation can be recovered after a retry and a cancelled request ca
   await expect(page.getByTestId("message-80").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
   await expect(page.getByTestId("message-92").locator('[data-slot="message-bubble"]')).not.toHaveClass(/ring-highlight/);
 });
+
+test("keyboard navigation to the latest notice skips its copy error", async ({ page }) => {
+  const messages = Array.from({ length: 40 }, (_, i) => msg(i + 1, "Earlier " + i));
+  const notice = { ...msg(41, "Notice"), sub_type: 101 };
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ...envelope, messages: [...messages, notice], hasMore: false, nextCursor: null,
+  } } });
+  await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+    value: { writeText: () => Promise.reject(new Error("unavailable")) },
+  }));
+  await page.goto("/");
+  const last = page.getByTestId("message-41");
+  await last.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "复制消息文字" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "复制失败" })).toBeVisible();
+  await page.getByRole("log").evaluate(el => { el.scrollTop = 0; });
+  await page.getByRole("button", { name: "回到最新" }).press("Enter");
+  await expect(last).toBeInViewport();
+  await expect.poll(() => last.evaluate(el => el.parentElement === document.activeElement)).toBe(true);
+});
+
+test("keyboard retry into an unloaded interval and return restore the correct controls", async ({ page }) => {
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ...envelope, messages: [reply], hasMore: false, nextCursor: null,
+  } } });
+  await timeline(page);
+  let failed = false;
+  await page.route("**/api/weibo/quote-record?*", route => {
+    if (!failed) {
+      failed = true;
+      return route.fulfill({ status: 503, json: { error: { message: "temporary" } } });
+    }
+    return route.fulfill({ json: { ...envelope, ok: true, messages: [msg(80, "original")] } });
+  });
+  await page.goto("/");
+  const trigger = page.getByTestId("message-501").getByTitle("定位原消息");
+  await trigger.press("Enter");
+  const retry = page.getByRole("button", { name: "重试", exact: true });
+  await expect(retry).toBeVisible();
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("message-80").locator('[data-slot="message-bubble"]')).toBeFocused();
+  await page.getByRole("button", { name: "返回引用处" }).press("Enter");
+  await expect(trigger).toBeFocused();
+});
+
+for (const action of ["move focus", "cancel", "switch conversations"] as const) {
+  test(`a delayed keyboard lookup cannot steal focus after ${action}`, async ({ page }) => {
+    const old = { ...reply, quote: { text: "original", sender: "" } };
+    await setupDeterministicMocks(page, { messagesMap: { "101": {
+      ...envelope, messages: [msg(80, "original"), old], hasMore: false, nextCursor: null,
+    } } });
+    let resume!: () => void;
+    const pending = new Promise<void>(resolve => { resume = resolve; });
+    let finished!: () => void;
+    const settled = new Promise<void>(resolve => { finished = resolve; });
+    await page.route("**/api/weibo/quote-record?*", async route => {
+      await pending;
+      try {
+        await route.fulfill({ json: { ...envelope, ok: true, messages: [reply] } });
+      } finally {
+        finished();
+      }
+    });
+    await page.goto("/");
+    const trigger = page.getByTestId("message-501").getByTitle("定位原消息");
+    await trigger.press("Enter");
+    const cancel = page.getByRole("button", { name: "取消", exact: true });
+    await expect(cancel).toBeVisible();
+    if (action === "cancel") {
+      await cancel.press("Enter");
+      await expect(trigger).toBeFocused();
+    }
+    if (action === "switch conversations") {
+      await page.getByTestId("conversation-group-202").click();
+      await expect(trigger).toHaveCount(0);
+    }
+    const search = page.getByTestId("message-search-toggle");
+    await search.focus();
+    resume();
+    await settled;
+    if (action === "move focus") {
+      await expect(page.getByTestId("message-80").locator(".ring-highlight")).toBeVisible();
+    } else {
+      await expect(page.locator(".ring-highlight")).toHaveCount(0);
+    }
+    await expect(search).toBeFocused();
+  });
+}
 
 test("a unique long excerpt jumps once without making the inferred relationship permanent", async ({ page }) => {
   const text = "The mountain railway reopens next Thursday";

@@ -111,13 +111,37 @@ interface HistoryScrollDiagnosticContext {
   loadingHistory: boolean;
 }
 
+interface ReadingFocus {
+  destination: "message" | "quote" | "latest";
+  source: HTMLButtonElement;
+  signal?: AbortSignal;
+}
+
 interface ScrollTarget {
   id: string;
   flashId?: string;
+  focus?: ReadingFocus;
   offset?: number;
   block: ScrollLogicalPosition;
   behavior?: ScrollBehavior;
   reason: string;
+}
+
+function focusReadingTarget(container: HTMLElement, element: HTMLElement, focus: ReadingFocus) {
+  // A history swap or the disappearance of a floating button can remove the
+  // source before layout. Never replace focus the reader has given elsewhere.
+  const { source, signal, destination } = focus;
+  if (signal?.aborted || document.activeElement !== (source.isConnected ? source : document.body)) return;
+  let row: Element | undefined = element;
+  if (destination === "latest") {
+    const rows = container.querySelectorAll("[data-message-kind]");
+    row = rows[rows.length - 1];
+  }
+  if (!row) return;
+  const quote = destination === "quote" ? row.querySelector<HTMLElement>('[data-slot="message-quote"]') : null;
+  const body = row.querySelector<HTMLElement>('[data-slot="message-bubble"]');
+  // Recalled messages and notices use the enclosing context menu trigger.
+  (quote ?? body ?? row.closest<HTMLElement>('[tabindex="0"]'))?.focus({ preventScroll: true });
 }
 
 interface PendingScrollTarget extends ScrollTarget {
@@ -202,7 +226,9 @@ export const MessagePane = React.memo(function MessagePane({
   const [dismissedJumpKey, setDismissedJumpKey] = useState<string | null>(null);
   const scope = JSON.stringify([accountId, conversationKey]);
   const settings = useRef<GroupSettingsActions>(null);
-  const [reveal, setReveal] = useState<{ scope: string; id: string; reason: string; offset?: number } | null>(null);
+  const [reveal, setReveal] = useState<{
+    scope: string; id: string; reason: string; offset?: number; focus?: ReadingFocus;
+  } | null>(null);
   const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
   const searchableHistory = useMemo(() => filter?.enabled && filter.keys.length
     ? live.filter(message => canRevealMessage(filter, message)) : live, [filter, live]);
@@ -421,6 +447,7 @@ export const MessagePane = React.memo(function MessagePane({
     };
     releaseDestination();
     position();
+    if (target.focus) focusReadingTarget(container, element, target.focus);
     if ((target.flashId && !loadingHistory && !searchExtending) || target.reason === "explicit-bottom") {
       const observer = new ResizeObserver(() => {
         if (destinationObserver.current === observer) position();
@@ -934,7 +961,7 @@ export const MessagePane = React.memo(function MessagePane({
     }
   };
 
-  const handleScrollToBottom = () => {
+  const handleScrollToBottom = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (messages.length === 0) return;
     quote.cancel();
     timeline.latest();
@@ -942,22 +969,21 @@ export const MessagePane = React.memo(function MessagePane({
     stopHistoryAdjustment();
     historyWheelDirectionRef.current = null;
     setPinnedToBottom(true, "explicit-bottom");
+    const target: ScrollTarget = {
+      id: "messages-end", block: "end", reason: "explicit-bottom",
+      focus: event.detail === 0 ? { destination: "latest", source: event.currentTarget } : undefined,
+    };
     if (page) {
-      queueScrollTarget({ id: "messages-end", block: "end", reason: "explicit-bottom" });
+      queueScrollTarget(target);
       setRenderWindowState({ conversationKey, endMessageId: null });
       setReveal(null);
       return;
     }
     if (renderedWindow.end === messages.length) {
-      applyScrollTarget({ id: "messages-end", block: "end", reason: "explicit-bottom" });
+      applyScrollTarget(target);
       return;
     }
-    queueScrollTarget({
-      id: "messages-end",
-      block: "end",
-      behavior: "auto",
-      reason: "explicit-bottom",
-    });
+    queueScrollTarget(target);
     setWindowEnd(messages.length - 1);
   };
 
@@ -976,9 +1002,9 @@ export const MessagePane = React.memo(function MessagePane({
     setActiveMatchIndex(0);
   }, []);
 
-  const chooseQuote = useCallback((id: string) => {
+  const chooseQuote = useCallback((id: string, source: HTMLButtonElement | undefined, signal: AbortSignal) => {
     setRenderWindowState({ conversationKey, endMessageId: null });
-    setReveal({ scope, id, reason: "quote" });
+    setReveal({ scope, id, reason: "quote", focus: source ? { destination: "message", source, signal } : undefined });
   }, [scope, conversationKey]);
   const quote = useQuoteLookup(async (reply, signal, upstream) => {
     const origin = getMessageId(reply);
@@ -990,23 +1016,26 @@ export const MessagePane = React.memo(function MessagePane({
     return await visit(id, { id: origin, offset }, signal) ? id : null;
   }, chooseQuote);
 
-  const handleReturn = () => {
+  const handleReturn = (event: React.MouseEvent<HTMLButtonElement>) => {
     quote.cancel();
     const position = timeline.back();
     if (position) {
       setRenderWindowState({ conversationKey, endMessageId: null });
-      setReveal({ scope, ...position, reason: "return" });
+      const focus: ReadingFocus | undefined = event.detail === 0
+        ? { destination: position.fromSearch ? "message" : "quote", source: event.currentTarget } : undefined;
+      setReveal({ scope, ...position, reason: "return", focus });
     }
   };
 
-  const jumpToMessage = useCallback((index: number, messageId: string, reason: string, offset?: number) => {
+  const jumpToMessage = useCallback((index: number, { id, reason, offset, focus }: NonNullable<typeof reveal>) => {
     stopHistoryAdjustment();
     historyWheelDirectionRef.current = null;
     advanceScrollIntent(reason);
     focusMessageIndex(index, {
-      id: messageDomId(messageId),
-      flashId: messageId,
+      id: messageDomId(id),
+      flashId: id,
       offset,
+      focus,
       block: "center",
       reason,
     });
@@ -1040,7 +1069,7 @@ export const MessagePane = React.memo(function MessagePane({
     const index = messages.findIndex(m => getMessageId(m) === reveal.id);
     if (index < 0) return;
     positionedReveal.current = reveal;
-    jumpToMessage(index, reveal.id, reveal.reason, reveal.offset);
+    jumpToMessage(index, reveal);
   }, [messages, scope, reveal, jumpToMessage]);
 
   useEffect(() => {
@@ -1518,7 +1547,7 @@ export const MessagePane = React.memo(function MessagePane({
                 onLike={onLike}
                 onOpenQuote={quote.open}
                 quoteFeedback={quote.feedback && getMessageId(quote.feedback.reply) === messageIdentifier
-                  ? <QuoteFeedback phase={quote.feedback.phase} cancel={quote.cancel} retry={() => quote.open(messageItem)} />
+                  ? <QuoteFeedback phase={quote.feedback.phase} cancel={quote.cancel} retry={source => quote.open(messageItem, source)} />
                   : undefined}
                 knownMentionNames={(messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
                 message={messageItem}
