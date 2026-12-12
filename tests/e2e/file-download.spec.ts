@@ -170,5 +170,65 @@ test("file download persists, opens in the file manager, and recovers from stale
   failDownload = true;
   await restoredAction.click();
   await expect(restoredAction).toContainText("下载");
-  await expect(restoredFile).toContainText("文件下载失败，请稍后重试");
+  await expect(restoredFile).toContainText("\u6587\u4ef6\u4f20\u8f93\u5931\u8d25\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5");
 });
+
+for (const video of [false, true]) {
+  test(`${video ? "video" : "file"} download explains errors safely and clears them on retry`, async ({ page }) => {
+    await page.setViewportSize({ width: 840, height: 560 });
+    const original = FILE_MESSAGES.messages[0];
+    const message = video ? { ...original, media_type: 10, fids: ["70016"] } : original;
+    await setupDeterministicMocks(page, { messagesMap: { "101": { ...FILE_MESSAGES, messages: [message] } } });
+    const detail = "internal /private/example SUB=synthetic";
+    const unknown = "\u65e0\u6cd5\u786e\u8ba4\u662f\u5426\u5df2\u4fdd\u5b58\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u540e\u91cd\u8bd5";
+    const failures: [code: string | undefined, message: string, expected: string][] = [
+      ["PROTOCOL_ERROR", "File is too large to download", "\u6587\u4ef6\u8d85\u8fc7 100 MiB\uff0c\u8bf7\u8054\u7cfb\u5bf9\u65b9\u53d1\u9001\u8f83\u5c0f\u7684\u6587\u4ef6"],
+      ["UPSTREAM_TIMEOUT", detail, "\u4e0b\u8f7d\u8d85\u65f6\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5"],
+      ["UPSTREAM_ERROR", detail, "\u6587\u4ef6\u4f20\u8f93\u5931\u8d25\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5"],
+      ["PROTOCOL_ERROR", "\u6587\u4ef6\u4e0d\u5b8c\u6574\uff0c\u8bf7\u91cd\u8bd5", "\u6587\u4ef6\u4e0d\u5b8c\u6574\uff0c\u8bf7\u91cd\u8bd5"],
+      ["PROTOCOL_ERROR", detail, "\u65e0\u6cd5\u83b7\u53d6\u6709\u6548\u6587\u4ef6\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5"],
+      ["FILE_SAVE_ERROR", detail, "\u5199\u5165\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u548c\u5269\u4f59\u7a7a\u95f4\u540e\u91cd\u8bd5"],
+      ["FILE_RECORD_ERROR", detail, "\u65e0\u6cd5\u4fdd\u5b58\u4e0b\u8f7d\u8bb0\u5f55\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u540e\u91cd\u8bd5"],
+      ["FILE_SAVE_ERROR", "\u5199\u5165\u5931\u8d25\uff0c\u4e0b\u8f7d\u76ee\u5f55\u53ef\u80fd\u7559\u6709\u4e0d\u5b8c\u6574\u6587\u4ef6\uff0c\u8bf7\u91cd\u8bd5", "\u5199\u5165\u5931\u8d25\uff0c\u4e0b\u8f7d\u6587\u4ef6\u5939\u53ef\u80fd\u7559\u6709\u4e0d\u5b8c\u6574\u6587\u4ef6\uff0c\u8bf7\u68c0\u67e5\u540e\u91cd\u8bd5"],
+      ["FILE_SAVE_ERROR", "\u4e0b\u8f7d\u6587\u4ef6\u5939\u4e2d\u540c\u540d\u6587\u4ef6\u8fc7\u591a", "\u4e0b\u8f7d\u6587\u4ef6\u5939\u4e2d\u540c\u540d\u6587\u4ef6\u8fc7\u591a\uff0c\u8bf7\u6574\u7406\u540e\u91cd\u8bd5"],
+      ["SESSION_EXPIRED", detail, "\u8bf7\u91cd\u65b0\u767b\u5f55\u540e\u4e0b\u8f7d"],
+      ["INTERNAL_ERROR", "Upstream request timed out", unknown],
+      ["unknown", detail, unknown],
+      [undefined, detail, unknown],
+    ];
+    let attempts = 0;
+    await page.route("**/api/file*", async (route, request) => {
+      if (request.method() === "GET") {
+        return route.fulfill({ status: 502, json: { error: { code: "UPSTREAM_ERROR", message: detail } } });
+      }
+      expect(request.postDataJSON().action).toBe("download");
+      const failure = failures[attempts++];
+      if (failure) {
+        const [code, message] = failure;
+        return route.fulfill({ status: code === "UPSTREAM_TIMEOUT" ? 504 : 502, json: { error: { code, message } } });
+      }
+      if (attempts === failures.length + 1) return route.abort();
+      if (attempts === failures.length + 2) return route.fulfill({ status: 200, body: detail });
+      return route.fulfill({ json: { ok: true, file: { filename: "sample", byteLength: 42 }, download: { status: "saved" } } });
+    });
+    await page.goto("/");
+    if (video) await page.getByRole("button", { name: "\u64ad\u653e\u89c6\u9891" }).click();
+    const action = video ? page.getByRole("button", { name: "\u4e0b\u8f7d\u89c6\u9891" }) : page.locator('[data-slot="message-file-download"]');
+    const status = video ? page.getByRole("dialog").locator("span[role=alert]") : page.locator('[data-slot="message-file"] [aria-live]');
+    if (!video) await expect(status).toHaveText("\u6587\u4ef6\u4fe1\u606f\u6682\u4e0d\u53ef\u7528\uff0c\u53ef\u76f4\u63a5\u91cd\u8bd5\u4e0b\u8f7d");
+    for (const expected of [...failures.map(([, , text]) => text), unknown, unknown]) {
+      await action.click();
+      await expect(status).toHaveText(expected);
+      await expect(action).toBeEnabled();
+      expect(await status.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+    await action.click();
+    if (video) {
+      await expect(page.getByRole("button", { name: "\u5728\u8bbf\u8fbe\u4e2d\u663e\u793a\u89c6\u9891" })).toBeVisible();
+      await expect(status).toHaveCount(0);
+    } else {
+      await expect(status).toContainText("\u5df2\u4fdd\u5b58\u5230\u4e0b\u8f7d\u6587\u4ef6\u5939");
+    }
+    expect(attempts).toBe(failures.length + 3);
+  });
+}

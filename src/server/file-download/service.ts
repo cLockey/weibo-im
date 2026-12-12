@@ -1,6 +1,7 @@
 import { open, mkdir, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES } from "@/domain/im/file-download";
 import {
   type ValidatedFileTarget,
   validateFileRedirectUrl,
@@ -33,7 +34,7 @@ export interface SavedFile {
   localPath: string;
 }
 
-export const MAX_FILE_BYTES = 100 * 1024 * 1024;
+export { MAX_FILE_BYTES };
 const MAX_REDIRECT_HOPS = 3;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -100,7 +101,7 @@ async function readBoundedFile(response: Response): Promise<Uint8Array> {
   const declaredLength = Number(response.headers.get("content-length") || 0);
   if (Number.isFinite(declaredLength) && declaredLength > MAX_FILE_BYTES) {
     await response.body?.cancel();
-    throw new UpstreamProtocolError("File is too large to download");
+    throw new UpstreamProtocolError(FILE_TOO_LARGE_MESSAGE);
   }
   if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
@@ -120,7 +121,7 @@ async function readBoundedFile(response: Response): Promise<Uint8Array> {
       byteLength += value.byteLength;
       if (byteLength > MAX_FILE_BYTES) {
         await reader.cancel("File exceeds download limit");
-        throw new UpstreamProtocolError("File is too large to download");
+        throw new UpstreamProtocolError(FILE_TOO_LARGE_MESSAGE);
       }
       chunks.push(value);
     }
@@ -153,7 +154,7 @@ function declaredFileLength(response: Response): number | null {
     throw new UpstreamProtocolError("Remote file size is invalid");
   }
   if (byteLength > MAX_FILE_BYTES) {
-    throw new UpstreamProtocolError("File is too large to download");
+    throw new UpstreamProtocolError(FILE_TOO_LARGE_MESSAGE);
   }
   return byteLength;
 }
