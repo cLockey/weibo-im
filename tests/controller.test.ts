@@ -82,6 +82,125 @@ describe("Astro state-machine acceptance", () => {
     expect(transport.postRead).toHaveBeenCalledTimes(2);
   });
 
+  it("waits for the latest foreground refresh even when the list is unchanged", async () => {
+    const stale = deferred<transport.ContactsResponse>();
+    const latest = deferred<transport.ContactsResponse>();
+    vi.mocked(transport.fetchContacts).mockReturnValueOnce(stale.promise).mockReturnValueOnce(latest.promise);
+    const list = { ok: true as const, accountId: "test-account", contacts, upstream: upstreamOk };
+    visibilityDocument.dispatchEvent(new Event("visibilitychange"));
+    expect(controller.getSnapshot().readVerification).toBe("checking");
+    const refresh = controller.refreshContacts();
+    stale.resolve(list);
+    await vi.advanceTimersByTimeAsync(0);
+    await controller.acknowledge();
+    await controller.markCurrentConversationAsRead();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    const waiting = controller.getSnapshot();
+    latest.resolve(list);
+    await refresh;
+    expect(controller.getSnapshot()).not.toBe(waiting);
+    expect(controller.getSnapshot().readVerification).toBeNull();
+    await controller.acknowledge();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledTimes(1);
+    expect(transport.postRead).toHaveBeenCalledWith(expect.objectContaining({ expectedAccountId: "test-account", id: "101" }));
+  });
+
+  it("keeps reads paused through a failed refresh and an offline list, then uses the new selection", async () => {
+    vi.mocked(transport.fetchContacts).mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ok: true, accountId: "test-account", contacts, upstream: upstreamOffline });
+    visibilityDocument.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().readVerification).toBe("failed");
+    await controller.acknowledge();
+    await controller.refreshContacts();
+    expect(controller.getSnapshot().readVerification).toBe("failed");
+    await controller.selectConversation("group:202");
+    await controller.markCurrentConversationAsRead();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await controller.refreshContacts();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledTimes(1);
+    expect(transport.postRead).toHaveBeenCalledWith(expect.objectContaining({ id: "202" }));
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(3);
+  });
+
+  it("requires loaded messages before acknowledging an unread summary", async () => {
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("101", []));
+    await controller.loadConversation();
+    await controller.acknowledge();
+    await controller.markCurrentConversationAsRead();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(3);
+    await controller.loadConversation();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an unread mention until a healthy latest page covers the missing body", async () => {
+    const target = { ...message("2023"), group_chat_xinfo: { at: 1 } };
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account", upstream: upstreamOk,
+      contacts: [contacts[0], { ...contacts[1], hasMention: true }] });
+    await controller.refreshContacts();
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("202", [message("2020")]), upstream: upstreamOffline });
+    await controller.selectConversation("group:202");
+    const poll = async (newMessages: WeiboMessage[], upstream = upstreamOk) => {
+      vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+        conversationKey: "group:202", newMessages, upstream });
+      await vi.advanceTimersByTimeAsync(4000);
+    };
+    await controller.acknowledge();
+    await controller.markCurrentConversationAsRead();
+    await poll([message("2021"), { ...target, summaryOnly: true }]);
+    await controller.acknowledge();
+    await poll([{ ...target, text: "", content: "" }]);
+    await controller.acknowledge();
+    await poll([target], upstreamOffline);
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    await poll([target]);
+    expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 5, hasMention: true });
+    expect(toasts).not.toHaveBeenCalled();
+    await controller.acknowledge();
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+    expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 0, hasMention: false });
+  });
+
+  it("distinguishes a mention badge without content from a textless attachment", async () => {
+    const empty = { ...message("2023"), content: "", text: "", group_chat_xinfo: { at: 1 } };
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce(page("202", [empty]));
+    await controller.selectConversation("group:202");
+    await controller.acknowledge();
+    expect(transport.postRead).not.toHaveBeenCalled();
+    vi.mocked(transport.fetchPoll).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+      conversationKey: "group:202", newMessages: [{ ...empty, media_type: 1, fids: ["123"] }], upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(4000);
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
+
+  it.each(["test-account", "other"])("ignores a late receipt after signing back in as %s", async accountId => {
+    const pending = deferred<transport.ReadResponse>();
+    vi.mocked(transport.postRead).mockReturnValueOnce(pending.promise);
+    const reading = controller.acknowledge();
+    controller.sessionChanged(true);
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId, upstream: upstreamOk,
+      contacts: [{ ...contact("101", 7), hasMention: true }] });
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101"), accountId });
+    controller.sessionChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    const current = controller.getSnapshot();
+    pending.resolve(acknowledgement("101"));
+    await reading;
+    expect(controller.getSnapshot()).toBe(current);
+    expect(current.contacts[0]).toMatchObject({ unread_count: 7, hasMention: true });
+    vi.mocked(transport.postRead).mockResolvedValueOnce({ ...acknowledgement("101"), accountId });
+    await controller.acknowledge();
+    expect(transport.postRead).toHaveBeenLastCalledWith(expect.objectContaining({ expectedAccountId: accountId }));
+    expect(controller.getSnapshot().contacts[0]).toMatchObject({ unread_count: 0, hasMention: false });
+  });
+
   it("does not resurrect old unread from a stale contacts response", async () => {
     const pending = deferred<transport.ContactsResponse>();
     vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);
@@ -563,6 +682,28 @@ describe("silent session renewal", () => {
     controller.stop();
     controller = new ImController({ onToast: toasts, settings, renewSession });
   }
+
+  it.each([false, true])("ignores a read renewal completed after an account refresh (%s)", async renewed => {
+    const renewal = deferred<boolean>();
+    const renew = vi.fn(() => renewal.promise);
+    restartWith(renew);
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.mocked(transport.postRead).mockRejectedValueOnce(expired());
+    await controller.acknowledge();
+    expect(renew).toHaveBeenCalledOnce();
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "other", upstream: upstreamOk,
+      contacts: [{ ...contact("101", 7), hasMention: true }] });
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("101"), accountId: "other" });
+    await controller.refreshContacts();
+    await vi.advanceTimersByTimeAsync(0);
+    const current = controller.getSnapshot();
+    expect(current.accountId).toBe("other");
+    renewal.resolve(renewed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot()).toBe(current);
+    expect(transport.postRead).toHaveBeenCalledOnce();
+  });
 
   it("keeps the account on screen while the host renews, then repeats the failed read", async () => {
     const renewal = deferred<boolean>();

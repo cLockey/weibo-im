@@ -79,6 +79,7 @@ export default function Home() {
     loadHistory,
     extendHistory,
     markCurrentConversationAsRead,
+    readBlockedReason,
     retryActiveConversationMessages,
     retryContacts,
     sendMessage,
@@ -242,6 +243,7 @@ export default function Home() {
           onBannerFilterSaved={bannerFilterSaved}
           onToggleMute={toggleMute}
           onMarkRead={markCurrentConversationAsRead}
+          readBlockedReason={readBlockedReason}
           onRetryMessages={retryActiveConversationMessages}
           currentUser={currentUser}
         />

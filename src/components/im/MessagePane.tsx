@@ -146,7 +146,8 @@ interface MessagePaneProps {
   onSaveDesktopReminder: (accountId: string, id: string, rule: DesktopGroupReminder) => void;
   onBannerFilterSaved: (accountId: string, id: string, filter: BannerFilter) => void;
   onToggleMute: (conversationKey: string, muted?: boolean, setting?: string) => void;
-  onMarkRead: () => void;
+  onMarkRead: (manual: boolean) => void;
+  readBlockedReason: string | null;
   onRetryMessages: () => void;
   jumpToMessageId?: string;
   onMessageJump?: () => void;
@@ -179,6 +180,7 @@ export const MessagePane = React.memo(function MessagePane({
   onSaveDesktopReminder,
   onBannerFilterSaved,
   onMarkRead,
+  readBlockedReason,
   onRetryMessages,
   jumpToMessageId,
   onMessageJump,
@@ -327,6 +329,42 @@ export const MessagePane = React.memo(function MessagePane({
     () => getBoundedMessageWindow(messages, historyEndId ?? renderEndMessageId),
     [messages, historyEndId, renderEndMessageId]
   );
+  const hasUnread = currentUnreadCount > 0 || !!contact?.hasMention;
+  const readHintId = React.useId();
+  const readHint = readBlockedReason || (loading ? "正在加载会话，暂时无法标为已读。" :
+    error ? "消息加载失败，请重试加载后再标为已读。" :
+    !renderedWindow.messages.length ? "暂无可显示的消息，暂时无法标为已读。" : null);
+
+  useEffect(() => {
+    if (!hasUnread || readHint || readError || readState === "pending" || page) return;
+    // A recovered head can be below a long archive. Observe the latest body,
+    // not whichever older row happens to intersect the viewport.
+    const latest = messages.at(-1);
+    const stream = streamContainerRef.current;
+    if (!stream || !latest || latest.summaryOnly || renderedWindow.end !== messages.length) return;
+    const row = document.getElementById(messageDomId(getMessageId(latest)));
+    if (!row || !stream.contains(row)) return;
+    const body = row.querySelector('[data-slot="message-bubble"] [data-slot="message-text"]') ??
+      row.querySelector('[data-slot="message-bubble"]') ?? row;
+    let frame = 0;
+    const observer = new IntersectionObserver(entries => {
+      const entry = entries.at(-1);
+      cancelAnimationFrame(frame);
+      if (!entry?.isIntersecting || !entry.intersectionRect.height || !entry.intersectionRect.width) return;
+      frame = requestAnimationFrame(() => {
+        if (!stream.contains(body)) return;
+        const bounds = stream.getBoundingClientRect();
+        const rect = body.getBoundingClientRect();
+        if (rect.height && rect.width && rect.bottom > bounds.top && rect.top < bounds.bottom &&
+            rect.right > bounds.left && rect.left < bounds.right) onMarkRead(false);
+      });
+    }, { root: stream, threshold: [0, 0.000001] });
+    observer.observe(body);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [hasUnread, readHint, readError, readState, page, messages, renderedWindow.end, onMarkRead]);
   historyDiagnosticContextRef.current = {
     messagesLength: messages.length,
     renderedStart: renderedWindow.start,
@@ -1271,14 +1309,15 @@ export const MessagePane = React.memo(function MessagePane({
             )}
           </Button>}
 
-          {!readError && (currentUnreadCount > 0 || contact.hasMention) && (
+          {!readError && hasUnread && (
             <Button
               type="button"
               size="sm"
               variant="outline"
               data-testid="mark-read"
-              onClick={onMarkRead}
-              disabled={readState === "pending"}
+              onClick={() => onMarkRead(true)}
+              disabled={readState === "pending" || !!readHint}
+              aria-describedby={readHint ? readHintId : undefined}
               title="消除会话已读游标"
               className="text-sm"
             >
@@ -1297,6 +1336,12 @@ export const MessagePane = React.memo(function MessagePane({
           )}
         </div>
       </header>
+
+      {readHint && (hasUnread || readError) && (
+        <div id={readHintId} role="status" className="border-b bg-muted px-4 py-2 text-sm text-muted-foreground">
+          {readHint}
+        </div>
+      )}
 
       {searchOpen && (
         <MessageSearch
@@ -1339,7 +1384,9 @@ export const MessagePane = React.memo(function MessagePane({
             size="xs"
             variant="destructive"
             data-testid="mark-read"
-            onClick={onMarkRead}
+            onClick={() => onMarkRead(true)}
+            disabled={!!readHint}
+            aria-describedby={readHint ? readHintId : undefined}
           >
             <RefreshCw className="h-3 w-3" />
             <span>重试已读</span>

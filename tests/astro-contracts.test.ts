@@ -74,13 +74,13 @@ describe("Astro protocol acceptance", () => {
     vi.stubGlobal("fetch", fetchMock);
     const text = new NextRequest("http://localhost/api/weibo/read", { method: "POST", headers: {
       "content-type": "text/plain",
-    }, body: JSON.stringify({ id: "101", isGroup: true }) });
+    }, body: JSON.stringify({ accountId: "uid:9001", id: "101", isGroup: true }) });
     expect((await readRoute(text)).status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
     fetchMock.mockImplementation(async () => Response.json({ result: true }));
     const foreign = new NextRequest("http://localhost/api/weibo/read", { method: "POST", headers: {
       "content-type": "application/json", origin: "https://attacker.example",
-    }, body: JSON.stringify({ id: "101", isGroup: true }) });
+    }, body: JSON.stringify({ accountId: "uid:9001", id: "101", isGroup: true }) });
     const response = await readRoute(foreign);
     expect(response.status).toBe(200);
     expect((await response.json()).ok).toBe(true);
@@ -170,6 +170,14 @@ describe("Astro client envelope acceptance", () => {
     expect(result.upstream.status).toBe("unreachable");
     expect(result.upstream.error?.code).toBe("SESSION_EXPIRED");
     expect(result.messages).toHaveLength(1);
+  });
+
+  it("binds the read request to the account that opened the conversation", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+      expect(JSON.parse(String(init.body))).toEqual({ accountId: "test", id: "101", isGroup: true });
+      return Response.json({ ok: true, accountId: "test", conversationKey: "group:101" });
+    }));
+    await transport.postRead({ id: "101", isGroup: true, expectedAccountId: "test" });
   });
 
   it("rejects wrong account and wrong conversation, including read acknowledgements", async () => {

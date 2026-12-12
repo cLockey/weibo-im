@@ -362,10 +362,11 @@ export async function postRead(params: {
   id: string | number;
   isGroup: boolean;
   signal?: AbortSignal;
-  expectedAccountId?: string;
+  expectedAccountId: string;
 }): Promise<ReadResponse> {
   const expectedConversationKey = makeConversationKey(params.isGroup, params.id);
   const requestBody = JSON.stringify({
+    accountId: params.expectedAccountId,
     id: String(params.id),
     isGroup: params.isGroup,
   });
