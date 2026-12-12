@@ -21,6 +21,8 @@ import type { ConversationKey } from "@/types/api";
 // The first layout uses this device's saved widths and expanded state.
 const WorkspacePanels = dynamic(() => import("@/components/im/WorkspacePanels"), { ssr: false });
 
+type HomeToast = ToastItem & { toastSession?: symbol };
+
 /** The IM controller carries the key as a plain string; the agent API wants the union. */
 function toConversationKey(value: string | null): ConversationKey | null {
   if (!value) {
@@ -33,7 +35,8 @@ export default function Home() {
   const [filter, setFilter] = useState<IMFilterType>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [settings, setSettings] = useState<IMSettings>(DEFAULT_SETTINGS);
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [toasts, setToasts] = useState<HomeToast[]>([]);
+  const nextToastId = useRef(0);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [rowSettings, setRowSettings] = useState<{ account: string; id: string; button: HTMLButtonElement } | null>(null);
   const [loginPending, setLoginPending] = useState<boolean>(false);
@@ -42,9 +45,8 @@ export default function Home() {
   const messageJumpRequest = useRef(0);
   const composer = useRef<ComposerActions>(null);
   const replyToMessage = useCallback((message: WeiboMessage) => composer.current?.reply(message), []);
-  const addToast = useCallback((toastData: Omit<ToastItem, "id">) => {
-    const generatedId =
-      "toast-" + String(Date.now()) + "-" + Math.random().toString(36).slice(2, 6);
+  const addToast = useCallback((toastData: Omit<HomeToast, "id">) => {
+    const generatedId = "toast-" + ++nextToastId.current;
     setToasts((previousToasts) => [...previousToasts, { ...toastData, id: generatedId }]);
     setTimeout(() => {
       setToasts((previousToasts) =>
@@ -65,6 +67,7 @@ export default function Home() {
 
   const {
     accountId,
+    toastSession,
     contacts,
     contactsLoading,
     contactsError,
@@ -272,7 +275,7 @@ export default function Home() {
         initial={archivedJump} close={() => setArchivedJump(null)} />}
 
       <NotificationToastContainer
-        toasts={toasts}
+        toasts={toasts.filter(toast => toast.toastSession === undefined || toast.toastSession === toastSession)}
         onDismiss={handleDismissToast}
       />
     </div>
