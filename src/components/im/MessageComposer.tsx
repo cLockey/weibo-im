@@ -21,7 +21,6 @@ interface Draft {
   text: string;
   attachments: ComposerAttachment[];
   sending: boolean;
-  loadingImages?: number;
   error?: string;
 }
 interface MessageComposerProps {
@@ -52,10 +51,10 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
   const images = useRef<HTMLInputElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const pending = useRef(new Set<string>());
-  const imageRequests = useRef(new Set<AbortController>());
+  const imageRequests = useRef(new Map<string, AbortController>());
   useEffect(() => {
     const requests = imageRequests.current;
-    return () => { for (const request of requests) request.abort(); };
+    return () => { for (const request of requests.values()) request.abort(); };
   }, []);
   const draft = drafts[conversationKey] ?? EMPTY_DRAFT;
 
@@ -78,24 +77,36 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
     },
   }));
 
-  const canSend = !draft.loadingImages && (draft.quote ? Boolean(withoutMention(draft).trim()) : Boolean(draft.text.trim() || draft.attachments.length));
+  const readyAttachments = draft.attachments.every(item => item.kind !== "loading") ? draft.attachments : null;
+  const canSend = readyAttachments !== null && (draft.quote ? Boolean(withoutMention(draft).trim()) : Boolean(draft.text.trim() || readyAttachments.length));
+
+  function removeAttachment(id: string) {
+    imageRequests.current.get(id)?.abort();
+    edit(previous => ({ ...previous, attachments: previous.attachments.filter(item => item.id !== id), error: undefined }));
+  }
 
   async function pasteWeiboImage(fid: string) {
     if (pending.current.has(conversationKey)) return;
+    const id = crypto.randomUUID();
     const controller = new AbortController();
-    imageRequests.current.add(controller);
-    edit(previous => ({ ...previous, loadingImages: (previous.loadingImages ?? 0) + 1, error: undefined }));
+    imageRequests.current.set(id, controller);
+    edit(previous => ({ ...previous, attachments: [...previous.attachments, { id, kind: "loading" }], error: undefined }));
     try {
       const file = await fetchPastedImage(fid, accountId, controller.signal);
-      const item: ComposerAttachment = { id: crypto.randomUUID(), kind: "image", file };
-      edit(previous => ({ ...previous, attachments: [...previous.attachments, item] }));
+      if (controller.signal.aborted) return;
+      edit(previous => ({
+        ...previous,
+        attachments: previous.attachments.map(item => item.id === id ? { id, kind: "image", file } : item),
+      }));
     } catch (error) {
-      if (!controller.signal.aborted)
-        edit(previous => ({ ...previous, error: error instanceof Error ? error.message : "无法读取微博原图。" }));
+      if (controller.signal.aborted) return;
+      edit(previous => ({
+        ...previous,
+        attachments: previous.attachments.filter(item => item.id !== id),
+        error: error instanceof Error ? error.message : "无法读取微博原图。",
+      }));
     } finally {
-      imageRequests.current.delete(controller);
-      if (!controller.signal.aborted)
-        edit(previous => ({ ...previous, loadingImages: (previous.loadingImages ?? 1) - 1 }));
+      imageRequests.current.delete(id);
     }
   }
 
@@ -130,7 +141,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
         await onSend({ ...recipient, text: draft.text, ...(draft.quote && { replyTo: draft.quote.id }) });
         edit(previous => ({ ...previous, text: "", quote: undefined, mention: undefined }));
       }
-      for (const { id, kind, file } of draft.attachments) {
+      for (const { id, kind, file } of readyAttachments) {
         await onSend({ ...recipient, kind, file });
         edit(previous => ({ ...previous, attachments: previous.attachments.filter(item => item.id !== id) }));
       }
@@ -172,8 +183,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
           <Button type="button" variant="ghost" size="icon-xs" aria-label="取消引用" disabled={draft.sending}
             onClick={() => { edit(previous => ({ ...previous, quote: undefined, mention: undefined, text: withoutMention(previous) })); editor.current?.focus(); }}><X /></Button>
         </div>}
-        {draft.attachments.length > 0 && <ComposerAttachments items={draft.attachments} disabled={draft.sending}
-          onRemove={id => edit(previous => ({ ...previous, attachments: previous.attachments.filter(item => item.id !== id), error: undefined }))} />}
+        {draft.attachments.length > 0 && <ComposerAttachments items={draft.attachments} disabled={draft.sending} onRemove={removeAttachment} />}
         <ComposerEditor ref={editor} value={draft.text} readOnly={draft.sending} shortcut={shortcut}
           enterMode={enterMode} onChange={text => edit(previous => ({ ...previous, text, error: undefined }))} onFiles={attach}
           onWeiboImage={pasteWeiboImage} />
@@ -212,7 +222,6 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
           </div>
         </div>
       </div>
-      {!!draft.loadingImages && <p role="status" className="mt-1.5 text-sm text-muted-foreground">正在读取微博原图…</p>}
       {draft.error && <p role="alert" className="mt-1.5 max-h-16 overflow-y-auto text-sm text-destructive">{draft.error}</p>}
     </form>
   );
