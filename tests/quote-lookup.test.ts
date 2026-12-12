@@ -94,13 +94,73 @@ describe("group excerpt recovery", () => {
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
   });
 
-  it("does not match a suffix, an inner quote, or a partial expanded chain", async () => {
+  it("does not match a suffix, an inner quote, or a conflicting expanded chain", async () => {
     const reply = row(90, bare(text, "Thanks"));
     upstream([row(75, "prefix " + text), row(80, quote(text, "different")), reply], reply);
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
     const expanded = row(90, bare(quote("Other", text), "Thanks"));
     upstream([original, row(80, quote("First", text)), expanded], expanded);
     expect(await lookup()).not.toHaveProperty("inferredSourceId");
+  });
+
+  describe("nested replies across history and single-message detail", () => {
+    const words = "@Sam  [good] The crossing is open";
+    const middle = "@Lee which crossing?";
+    const whole = bare(bare("North", middle), words);
+    const partial = bare(middle, words);
+    const parent = row(80, whole);
+    const answer = "@Rae I'll check";
+
+    it.each([
+      [whole, words], [words, whole], [partial, partial], [whole, partial], [partial, words],
+    ])("allows older context to be omitted (%#)", async (historyText, detailText) => {
+      const history = row(90, bare(historyText, answer), "Kai");
+      const detail = { ...history, content: bare(detailText, answer) };
+      upstream([parent, history], detail);
+      const result = await lookup();
+      expect(result.inferredSourceId).toBe(parent.id);
+      expect(result.messages[0].quote).toEqual({ sender: "", text: words });
+      expect(storedMessage(session.accountId, key, history.id)?.quoteSourceId).toBeNull();
+    });
+
+    it("matches the retained parent and its own author when only one ancestor survives", async () => {
+      const reply = row(90, quote(partial, answer), "Kai");
+      upstream([row(71, whole, "Rae"), row(72, bare("South", words)), parent, reply], reply);
+      expect(await lookup()).toMatchObject({ inferredSourceId: parent.id });
+    });
+
+    it("counts two parents with the same surviving chain as ambiguous", async () => {
+      const reply = row(90, quote(partial, answer), "Kai");
+      upstream([row(71, bare(bare("South", middle), words)), parent, reply], reply);
+      expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    });
+
+    it.each([
+      bare(whole, "Different reply"),
+      bare(whole.replace("  ", " "), answer),
+      bare(whole.replace("North", "South"), answer),
+      bare(partial.replace(middle, "Which route?"), answer),
+      bare(words + "…", answer),
+    ])("rejects conflicting reply text or any shared ancestor (%#)", async content => {
+      const history = row(90, bare(whole, answer), "Kai");
+      upstream([parent, history], { ...history, content });
+      expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    });
+
+    it("does not lose the deepest constraint when detail supplies only the direct quote", async () => {
+      const history = row(90, bare(whole, answer), "Kai");
+      upstream([row(74, whole.replace("North", "South")), history], { ...history, content: bare(words, answer) });
+      expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    });
+
+    it("checks nested labels even if only one endpoint provides them", async () => {
+      const history = row(90, bare(quote(middle, words, "Lee"), answer), "Kai");
+      const other = row(80, quote(middle, words, "Sky"));
+      upstream([other, history], { ...history, content: bare(words, answer) });
+      expect(await lookup()).not.toHaveProperty("inferredSourceId");
+      upstream([other, history], { ...history, content: bare(other.content, answer) });
+      expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    });
   });
 
   it("uses the entire expanded quote while measuring only the immediate parent's own words", async () => {

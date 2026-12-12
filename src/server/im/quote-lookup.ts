@@ -1,4 +1,4 @@
-import { groupReplyDivider, ownMessageText, splitGroupReply } from "@/domain/im/message-quote";
+import { groupReplyDivider, matchesQuotedMessage, reconcileReply, splitGroupReply, type QuoteLayer } from "@/domain/im/message-quote";
 import { classifyMessage } from "@/domain/im/message-kind";
 import type { ConversationKey } from "@/types/api";
 import { findRangeContaining } from "@/server/store/ranges";
@@ -31,13 +31,13 @@ function consistentSender(raw: RawWeiboMsg, other = raw) {
   return matchesQuoteSender(raw, uid) !== false && matchesQuoteSender(other, uid) !== false;
 }
 
-function uniqueParent(rows: StoredMessageRow[], author: string, bodies: string[]) {
-  const matches = (text: string) => bodies.includes(text) || bodies.includes(ownMessageText(text));
+function uniqueParent(rows: StoredMessageRow[], chain: QuoteLayer[]) {
+  const author = chain[0].sender;
   let match: StoredMessageRow | undefined;
   for (const row of rows) {
     const raw: RawWeiboMsg = JSON.parse(row.originalJson ?? row.rawJson);
-    const fullMatch = matches(body(raw));
-    if (!fullMatch && !(row.preservedText && matches(row.preservedText))) continue;
+    const fullMatch = matchesQuotedMessage(body(raw), chain);
+    if (!fullMatch && !(row.preservedText && matchesQuotedMessage(row.preservedText, chain))) continue;
     if (author) {
       const names = [raw.sender_screen_name, raw.from_user?.screen_name, raw.sender?.screen_name].filter(Boolean);
       if (names.length && !names.includes(author)) continue;
@@ -74,12 +74,16 @@ export async function lookupQuote(
     return { messages: await read() };
   }
 
-  const parsed = splitGroupReply(body(detail));
-  if (!parsed ||
-    detail.source_msg || classifyMessage(detail) !== "chat" ||
+  const history = storedMessage(session.accountId, key, id);
+  if (history?.quoteSourceId) return { messages: await read() };
+  if (!history || history.summaryOnly || history.isRecalled || detail.source_msg ||
+    classifyMessage(detail) !== "chat") return { messages };
+  const raw: RawWeiboMsg = JSON.parse(history.rawJson);
+  const parsed = splitGroupReply(body(raw));
+  if (!parsed || raw.source_msg || !consistentSender(raw, detail) ||
     reply.quote?.sender !== parsed.quote.sender || reply.quote.text !== parsed.quote.text) return { messages };
-
-  if (!comparable(parsed.quote.text)) return { messages };
+  const chain = reconcileReply(body(raw), body(detail));
+  if (!chain || !comparable(chain[0].texts[0])) return { messages };
 
   const replyTime = Number(detail.time);
   if (!Number.isSafeInteger(replyTime) || replyTime <= 0 || replyTime !== reply.time) return { messages };
@@ -87,17 +91,12 @@ export async function lookupQuote(
   const range = await quoteHistoryRange(session, `group:${gid}`, id, since, signal);
   if (!range) return { messages };
   signal.throwIfAborted();
-  const matches = await quoteTextMatches(session.accountId, key, id, parsed.bodies, groupReplyDivider);
+  const matches = await quoteTextMatches(session.accountId, key, id, chain[0].texts, groupReplyDivider);
   const current = storedMessage(session.accountId, key, id);
   if (current?.quoteSourceId) return { messages: await read() };
-  if (!current || current.summaryOnly || current.isRecalled) return { messages };
-  const raw: RawWeiboMsg = JSON.parse(current.rawJson);
-  if (current.time !== replyTime || raw.source_msg || body(raw) !== body(detail)) return { messages };
-
-  // Verify history and detail describe the same reply. Its author and any
-  // mentions in the reply itself say nothing about the quoted sender.
-  if (!consistentSender(raw, detail)) return { messages };
-  const match = uniqueParent(matches, parsed.quote.sender, parsed.bodies);
+  if (!current || current.summaryOnly || current.isRecalled ||
+    current.time !== replyTime || current.rawJson !== history.rawJson) return { messages };
+  const match = uniqueParent(matches, chain);
   if (!match || match.ord < range.minOrd || match.time <= 0 || match.time > replyTime) return { messages };
 
   // WebIM pages can straddle the cutoff. An incidental older hit cannot
