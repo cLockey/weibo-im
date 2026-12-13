@@ -1,17 +1,18 @@
 import { spawn } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import {
+  confirmDownload,
   deleteDownloadedFile,
   getDownloadedFile,
-  runInTransaction,
+  stageDownload,
   type DownloadedFileRecord,
-  upsertDownloadedFile,
 } from "@/server/store";
 import { InvalidParamsError, WeiboApiError } from "@/server/weibo/errors";
 import { validateFileUrl } from "./validator";
-import { downloadDirectory, downloadFile, saveDownloadedFile, type SavedFile } from "./service";
+import { downloadDirectory, downloadFile, saveDownloadedFile } from "./service";
+import { fileIdentity } from "./file-identity";
 
 export interface DownloadIdentity {
   accountId?: string;
@@ -75,7 +76,7 @@ function isExpectedDownloadPath(record: DownloadedFileRecord, directory: string)
 
 /**
  * Returns a record only while its exact collision-resolved path is still a regular file.
- * A stale record is removed immediately so the next render becomes downloadable again.
+ * The store checks new registrations. Preserve path-only checks for legacy rows.
  */
 export async function findValidDownload(
   identity: DownloadIdentity,
@@ -86,7 +87,7 @@ export async function findValidDownload(
   if (!record) return null;
 
   let valid = isExpectedDownloadPath(record, directory);
-  if (valid) {
+  if (valid && record.operationId === null) {
     try {
       const metadata = await lstat(record.localPath);
       valid = metadata.isFile() && !metadata.isSymbolicLink();
@@ -101,19 +102,6 @@ export async function findValidDownload(
   return record;
 }
 
-function assertDownloadDestination(saved: SavedFile): void {
-  const current = lstatSync(saved.localPath, { bigint: true });
-  if (
-    !current.isFile() ||
-    current.dev !== saved.identity.dev ||
-    current.ino !== saved.identity.ino ||
-    current.birthtimeNs !== saved.identity.birthtimeNs ||
-    current.size !== BigInt(saved.byteLength)
-  ) {
-    throw new Error("Download destination changed during registration");
-  }
-}
-
 async function performDownload(
   identity: DownloadIdentity,
   sessionCookie?: string | null,
@@ -124,33 +112,31 @@ async function performDownload(
 
   const downloaded = await downloadFile(identity.attachmentUrl, sessionCookie);
   const saved = await saveDownloadedFile(downloaded, directory);
-  const record: DownloadedFileRecord = {
-    ...identity,
-    byteLength: saved.byteLength,
-    contentType: downloaded.contentType,
-    filename: saved.filename,
-    localPath: saved.localPath,
-    savedAt: Date.now(),
-  };
   try {
-    runInTransaction(() => {
-      upsertDownloadedFile(record, identity.accountId);
-      // Acquiring SQLite's write lock can take seconds. Check after that wait, while
-      // both rows can still roll back. This check never authorizes a filesystem delete.
-      assertDownloadDestination(saved);
-    });
-    // SQLite cannot lock a directory entry. Detect a swap during COMMIT before
-    // returning success, and retract only this registration (including its owner).
-    try {
-      assertDownloadDestination(saved);
-    } catch (error) {
-      deleteDownloadedFile(record);
-      throw error;
+    const fingerprint = fileIdentity(saved.identity);
+    if (!fingerprint) throw new Error("File identity unavailable");
+    const record = {
+      ...identity,
+      byteLength: saved.byteLength,
+      contentType: downloaded.contentType,
+      filename: saved.filename,
+      localPath: saved.localPath,
+      savedAt: Date.now(),
+      operationId: randomUUID(),
+      fileIdentity: fingerprint,
+    };
+    stageDownload(record);
+    confirmDownload(record, identity.accountId);
+    // Check for swaps during the second commit exactly as a fresh process would.
+    // If the conditional delete is blocked, readers still reject the mismatch.
+    const published = getDownloadedFile(identity.messageId, identity.attachmentUrl);
+    if (published?.operationId !== record.operationId) {
+      throw new Error("Download changed during confirmation");
     }
+    return published;
   } catch {
     throw new WeiboApiError("无法保存下载记录，文件可能已在下载目录中，请检查后重试", 500, "FILE_RECORD_ERROR");
   }
-  return record;
 }
 
 /** Coalesces rapid duplicate requests for one message attachment before any bytes are written. */

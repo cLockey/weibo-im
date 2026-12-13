@@ -12,6 +12,7 @@ import {
   deleteAgentSession,
   getAgentSession,
   getDatabase,
+  getDownloadedFile,
   insertAgentSession,
   latestSchemaVersion,
   listAgentSessions,
@@ -110,7 +111,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(14);
+    expect(latestSchemaVersion()).toBe(15);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -220,6 +221,29 @@ describe("file backed database", () => {
 
     const hits = await searchPreservedTextAsync(ACCOUNT, "异步搜索专用词", null, 10);
     expect(hits.map((hit) => hit.messageId)).toEqual(["10731"]);
+  });
+
+  it("keeps schema 14 downloads and owners unchanged across migration and reopen", () => {
+    const db = getDatabase();
+    db.exec(`
+      drop table pending_downloads;
+      alter table downloaded_files drop column operation_id;
+      alter table downloaded_files drop column file_identity;
+      update schema_version set version=14;
+      insert into downloaded_files values ('42','url','legacy.txt','legacy.txt',7,'text/plain',123);
+      insert into backup_download_owners values ('42','url','uid:1');
+    `);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      resetStoreForTests();
+      expect(currentSchemaVersion()).toBe(15);
+      expect(getDownloadedFile("42", "url")).toEqual({
+        messageId: "42", attachmentUrl: "url", filename: "legacy.txt", localPath: "legacy.txt",
+        byteLength: 7, contentType: "text/plain", savedAt: 123, operationId: null, fileIdentity: null,
+      });
+      expect(getDatabase().prepare("select * from pending_downloads").all()).toEqual([]);
+      expect(getDatabase().prepare("select account_id from backup_download_owners").all())
+        .toEqual([{ account_id: "uid:1" }]);
+    }
   });
 
   it("upgrades a legacy version-4 database whose fourth migration was sync_state", () => {

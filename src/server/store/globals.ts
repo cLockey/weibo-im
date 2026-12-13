@@ -16,8 +16,8 @@ export interface StoreGlobals {
   migrationVersion?: number;
   /** Depth of the transaction this module opened; `DatabaseSync.isTransaction` needs Node 22.20. */
   transactionDepth: number;
-  /** Registrations whose conditional deletion was blocked by another SQLite writer. */
-  pendingDownloadDeletes?: Map<string, { localPath: string; savedAt: number }>;
+  /** Mismatches observed while a different SQLite writer blocked invalidation. */
+  rejectedDownloadOperations?: Set<string>;
   /** Scope key -> `Date.now()` of the last successful latest-page fetch for that scope. */
   lastFetchMs: Map<string, number>;
   historyRefreshFailure?: { accountId: string; retryAt: number; error: WeiboApiError };

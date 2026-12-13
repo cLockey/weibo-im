@@ -1,5 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
+import { open } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,8 +15,15 @@ import { getDatabase, resetStoreForTests } from "@/server/store/db";
 import { rememberOutgoingQuote } from "@/server/store/outgoing-quotes";
 import { storedMessage, upsertMessages } from "@/server/store/messages";
 import { listRanges, mergeRange } from "@/server/store/ranges";
-import { upsertDownloadedFile } from "@/server/store/downloads";
+import { confirmDownload, getDownloadedFile, stageDownload } from "@/server/store/downloads";
+import { downloadRecordedAttachment } from "@/server/file-download/download-records";
+import { fileIdentity } from "@/server/file-download/file-identity";
 import type { ServerSession } from "@/server/weibo/session";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 const session: ServerSession = { accountId: "uid:101", ownUserId: "101", cookie: "fictional-excluded" };
 const key = "dm:202",
@@ -64,6 +73,111 @@ afterEach(() => {
 });
 
 describe("portable backup", () => {
+  it.each(["locked", "unlocked"])("keeps a newer rejection when an old backup resumes %s", async (phase) => {
+    save(a, "file", { media_type: 5, fids: ["889"] });
+    const db = getDatabase();
+    db.exec("pragma busy_timeout = 0");
+    const url = (await import("@/domain/im/message")).weiboFileUrl("889");
+    const filename = "sample.txt", localPath = path.join(root, filename);
+    const register = (operationId: string) => {
+      writeFileSync(localPath, operationId, { flag: "wx" });
+      const record = {
+        messageId: a, attachmentUrl: url, filename, localPath, operationId,
+        contentType: "text/plain", savedAt: 10, byteLength: 8,
+        fileIdentity: fileIdentity(statSync(localPath, { bigint: true }))!,
+      };
+      stageDownload(record);
+      confirmDownload(record, session.accountId);
+    };
+    const backup = async (name: string) =>
+      (await exportArchive(path.join(root, name + ".zip"), session, "", false, op)).coverage;
+    const current = () => getDownloadedFile(a, url);
+    register("previous");
+    const lock = new DatabaseSync(path.join(root, "a.sqlite"));
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let observed = false;
+    try {
+      // Interleave after the snapshot and path lookup but before opening the file.
+      vi.mocked(open).mockImplementation(async (...args) => {
+        if (args[0] === localPath && !observed) {
+          renameSync(localPath, path.join(root, "first"));
+          register("current!");
+          lock.exec("begin immediate");
+          renameSync(localPath, path.join(root, "held"));
+          writeFileSync(localPath, "foreign!", { flag: "wx" });
+          observed = current() === null;
+          renameSync(localPath, path.join(root, "other"));
+          renameSync(path.join(root, "held"), localPath);
+          writeFileSync(localPath, "modified");
+          if (phase === "unlocked") lock.exec("rollback");
+        }
+        return fs.open(...args);
+      });
+      expect(await backup("stale")).toMatchObject({ missing: 1, original: 0 });
+      expect(observed).toBe(true);
+      expect(db.prepare("select operation_id from downloaded_files").get()?.operation_id).toBe("current!");
+      expect(await backup("fresh")).toMatchObject({ missing: 1, original: 0 });
+      expect(current()).toBeNull();
+    } finally {
+      vi.mocked(open).mockReset();
+      lock.close();
+    }
+    expect(current()).toBeNull();
+    expect(db.prepare("select * from downloaded_files").all()).toEqual([]);
+    expect(db.prepare("select * from backup_download_owners").all()).toEqual([]);
+    const fetchFile = vi.fn(async () => new Response("new copy", {
+      headers: { "content-type": "text/plain", "content-disposition": "attachment; filename=sample.txt" },
+    }));
+    vi.stubGlobal("fetch", fetchFile);
+    try {
+      const retry = await downloadRecordedAttachment(
+        { accountId: session.accountId, messageId: a, attachmentUrl: url }, session.cookie,
+      );
+      expect(fetchFile).toHaveBeenCalledTimes(1);
+      expect(retry.filename).toBe("sample (1).txt");
+      expect(readFileSync(retry.localPath, "utf8")).toBe("new copy");
+      expect(await backup("retried")).toMatchObject({ original: 1, missing: 0 });
+      expect(current()).toEqual(retry);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(readFileSync(localPath, "utf8")).toBe("modified");
+    expect(readFileSync(path.join(root, "first"), "utf8")).toBe("previous");
+    expect(readFileSync(path.join(root, "other"), "utf8")).toBe("foreign!");
+  });
+
+  it("excludes unconfirmed and replaced files even on the backup snapshot connection", async () => {
+    save(a, "file", { media_type: 5, fids: ["889"] });
+    const filename = "sample.txt";
+    const localPath = path.join(root, filename);
+    writeFileSync(localPath, "original", { flag: "wx" });
+    const record = {
+      messageId: a, attachmentUrl: (await import("@/domain/im/message")).weiboFileUrl("889"),
+      filename, localPath, contentType: "text/plain", byteLength: 8, savedAt: 10,
+      operationId: "fixture", fileIdentity: fileIdentity(statSync(localPath, { bigint: true }))!,
+    };
+    const coverage = async (phase: string) =>
+      (await exportArchive(path.join(root, phase + ".zip"), session, "", false, op)).coverage;
+    stageDownload(record);
+    expect(await coverage("pending")).toMatchObject({ missing: 1, original: 0 });
+    confirmDownload(record, session.accountId);
+    expect(await coverage("confirmed")).toMatchObject({ missing: 0, original: 1 });
+    // Same inode and length remain eligible; no content digest or timestamp rule.
+    writeFileSync(localPath, "modified");
+    expect(await coverage("edited")).toMatchObject({ missing: 0, original: 1 });
+    renameSync(localPath, path.join(root, "held"));
+    writeFileSync(localPath, "replaced", { flag: "wx" });
+    expect(await coverage("swapped")).toMatchObject({ missing: 1, original: 0 });
+    renameSync(localPath, path.join(root, "alternate"));
+    renameSync(path.join(root, "held"), localPath);
+    resetStoreForTests();
+    expect(await coverage("returned")).toMatchObject({ missing: 1, original: 0 });
+    expect(getDatabase().prepare("select * from downloaded_files").all()).toEqual([]);
+    expect(getDatabase().prepare("select * from backup_download_owners").all()).toEqual([]);
+    expect(readFileSync(localPath, "utf8")).toBe("modified");
+    expect(readFileSync(path.join(root, "alternate"), "utf8")).toBe("replaced");
+  });
+
   it("round-trips a verified receipt without promoting it to protocol evidence during restore or merge", async () => {
     const sender = { from_uid: session.ownUserId };
     const protocol = (target: string) => getDatabase().prepare(
@@ -206,18 +320,19 @@ describe("portable backup", () => {
       const url = (await import("@/domain/im/message")).weiboFileUrl("889");
       // Older stores put every fid into preserved_image, including typed documents.
       getDatabase().prepare("update messages set preserved_image=? where message_id=?").run(url, b);
-      upsertDownloadedFile(
-        {
-          messageId: b,
-          attachmentUrl: url,
-          filename: "fixture.txt",
-          localPath: path.join(root, "fixture.txt"),
-          byteLength: 16,
-          contentType: "text/plain",
-          savedAt: 10,
-        },
-        session.accountId,
-      );
+      const download = {
+        messageId: b,
+        attachmentUrl: url,
+        filename: "fixture.txt",
+        localPath: path.join(root, "fixture.txt"),
+        byteLength: 16,
+        contentType: "text/plain",
+        savedAt: 10,
+        operationId: "local-operation",
+        fileIdentity: fileIdentity(statSync(path.join(root, "fixture.txt"), { bigint: true }))!,
+      };
+      stageDownload(download);
+      confirmDownload(download, session.accountId);
       for (const id of [a, b])
         mergeRange(session.accountId, key, {
           minOrd: BigInt(id),
@@ -234,7 +349,8 @@ describe("portable backup", () => {
         expect(entry.filename).not.toMatch(/fixture|101|202/);
         if (!entry.directory && entry.filename.endsWith(".json")) {
           const contents = await entry.getData(new TextWriter(), { password, useWebWorkers: false });
-          expect(contents).not.toMatch(/fictional-excluded|another-account|local_path/);
+          expect(contents).not.toMatch(/fictional-excluded|another-account|local_path|local-operation|file_identity/);
+          expect(contents).not.toContain(download.fileIdentity);
         }
       }
       await reader.close();
@@ -246,6 +362,8 @@ describe("portable backup", () => {
         expect(mergeArchive(stage, manifest, false, op).added).toBe(2);
         expect(getDatabase().prepare("select count(*) n from messages").get()?.n).toBe(1);
         expect(mergeArchive(stage, manifest, true, op).added).toBe(2);
+        expect(getDatabase().prepare("select * from downloaded_files").all()).toEqual([]);
+        expect(getDatabase().prepare("select * from pending_downloads").all()).toEqual([]);
         expect(mergeArchive(stage, manifest, true, op).unchanged).toBe(2);
         const history = historyPage(session.accountId, { thread: key, target: b, before: null, query: "" });
         expect(history.items.map((row) => row.id)).toEqual([b, a]);
@@ -518,17 +636,12 @@ describe("backup boundaries", () => {
     const filename = "other.txt",
       localPath = path.join(root, filename);
     writeFileSync(localPath, "fixture");
-    const download = {
-      messageId: a,
-      attachmentUrl: url,
-      filename,
-      localPath,
-      byteLength: 7,
-      contentType: "text/plain",
-      savedAt: 10,
-    };
+    // A legacy download has no operation or local file identity.
+    getDatabase().prepare(`insert into downloaded_files
+      (message_id,attachment_url,filename,local_path,byte_length,content_type,saved_at)
+      values(?,?,?,?,7,'text/plain',10)`).run(a, url, filename, localPath);
     for (const owner of [undefined, "uid:303"]) {
-      upsertDownloadedFile(download, owner);
+      if (owner) getDatabase().prepare("insert into backup_download_owners values (?,?,?)").run(a, url, owner);
       const manifest = await exportArchive(path.join(root, String(owner) + ".zip"), session, "", false, op);
       expect(manifest.coverage).toEqual({ original: 0, thumbnail: 0, missing: 1 });
     }

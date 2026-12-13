@@ -11,6 +11,7 @@ import {
 import { originalImageSource, parsePictureInfos } from "@/domain/im/message-image";
 import { resolveMessageImage, weiboFileUrl } from "@/domain/im/message";
 import { downloadDirectory, downloadFile } from "@/server/file-download/service";
+import { getDownloadedFile, matchesDownloadFile, type DownloadedFileRecord } from "@/server/store/downloads";
 import { proxyMessageImage } from "@/server/image-proxy/message-image";
 import { localPublicImage } from "@/server/image-proxy/service";
 import type { ServerSession } from "@/server/weibo/session";
@@ -57,22 +58,24 @@ export function mediaSegments(record: ChatRecord) {
 type Media = Exclude<MessageContentSegment, { kind: "text" }> & { pictureId?: string };
 type Bytes = { bytes: Uint8Array; name: string; mime: string; quality: "original" | "thumbnail" };
 
-async function localFile(name: string, expectedSize?: number) {
+async function localFile(name: string, download?: DownloadedFileRecord) {
   if (!name || name !== path.basename(name) || /[/\\:\x00]/.test(name) || name === "..") return;
   let file;
   try {
     const filename = path.join(/* turbopackIgnore: true */ downloadDirectory(), name);
     const expected = await lstat(filename, { bigint: true });
+    if (download?.operationId && !matchesDownloadFile(download, expected)) return;
     if (!expected.isFile()) return;
     file = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const stat = await file.stat({ bigint: true });
+    if (download?.operationId && !matchesDownloadFile(download, stat)) return;
     if (
       !stat.isFile() ||
       stat.size <= 0 ||
       stat.size > limits.resource ||
       stat.dev !== expected.dev ||
       stat.ino !== expected.ino ||
-      (expectedSize !== undefined && Number(stat.size) !== expectedSize)
+      (download && Number(stat.size) !== download.byteLength)
     )
       return;
     const bytes = Buffer.alloc(Number(stat.size));
@@ -178,20 +181,16 @@ export async function readMedia(
     return previous;
   }
   const url = media.kind === "file" ? media.url : weiboFileUrl(media.fid);
-  const existing = db
-    .prepare(
-      `select filename, local_path, byte_length, content_type from downloaded_files
-       join backup_download_owners using(message_id, attachment_url)
-       where message_id=? and attachment_url=? and account_id=?`,
-    )
-    .get(record.id, url, session.accountId);
-  if (existing && existing.local_path === path.join(downloadDirectory(), String(existing.filename))) {
-    const bytes = await localFile(String(existing.filename), Number(existing.byte_length));
-    if (bytes)
+  const existing = getDownloadedFile(record.id, url, db, session.accountId);
+  if (existing && existing.localPath === path.join(downloadDirectory(), existing.filename)) {
+    const bytes = await localFile(existing.filename, existing);
+    // A concurrent reader can retire this operation while the handle is open.
+    if (bytes && (!existing.operationId ||
+        getDownloadedFile(record.id, url, db, session.accountId)?.operationId === existing.operationId))
       return {
         bytes,
-        mime: String(existing.content_type),
-        name: String(existing.filename),
+        mime: existing.contentType,
+        name: existing.filename,
         quality: "original",
       };
   }
