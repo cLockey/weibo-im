@@ -20,64 +20,76 @@ interface NotificationToastProps {
 }
 
 export function NotificationToastContainer({ toasts, onDismiss }: NotificationToastProps) {
+  const viewport = React.useRef<HTMLDivElement>(null);
+  const latestId = toasts.at(-1)?.id;
+  React.useLayoutEffect(() => {
+    // Return from older reminders on arrival without scrolling the conversation or moving focus.
+    if (viewport.current) viewport.current.scrollTop = 0;
+  }, [latestId]);
+
   if (toasts.length === 0) {
     return null;
   }
 
   return (
     <div
-      // The stack is a pass-through overlay; only the cards themselves take pointer events, so a
-      // toast never blocks a click on the conversation it is announcing.
-      className="pointer-events-none fixed top-4 right-4 z-50 flex w-full max-w-sm flex-col gap-2 select-none"
+      ref={viewport}
+      // Anchor overflow at the bottom while keeping the cards and their tab order chronological.
+      className="pointer-events-none fixed top-0 right-0 z-50 flex max-h-full w-full max-w-[calc(var(--container-sm)+2rem)] flex-col-reverse overflow-y-auto overscroll-contain select-none"
     >
-      {toasts.map((toast) => (
-        <div
-          key={toast.id}
-          role="status"
-          className={cn(
-            "pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 text-foreground shadow-lg backdrop-blur-md transition-all duration-300 animate-in fade-in slide-in-from-top-3",
-            toast.isMention
-              ? "border-primary/50 bg-warning-surface/95 ring-2 ring-primary/25"
-              : "border-border bg-card/95"
-          )}
-        >
+      <div className="flex shrink-0 flex-col gap-2 p-4">
+        {toasts.map((toast) => (
           <div
+            key={toast.id}
+            role="status"
             className={cn(
-              "rounded-lg p-2",
-              toast.isMention ? "bg-accent text-primary" : "bg-secondary text-secondary-foreground"
+              "pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 text-foreground shadow-lg backdrop-blur-md transition-all duration-300 animate-in fade-in slide-in-from-top-3",
+              // A new arrival must not move the keyboard's current dismiss target out of sight.
+              // If two cards cannot fit at high zoom, keep the newest close button above the older card.
+              "has-[:focus-visible]:sticky has-[:focus-visible]:top-2 has-[:focus-visible]:z-10 last:z-20",
+              toast.isMention
+                ? "border-primary/50 bg-warning-surface/95 ring-2 ring-primary/25"
+                : "border-border bg-card/95"
             )}
           >
-            <Bell className="size-4" />
-          </div>
-
-          <div className="min-w-0 flex-1">
-            <div className="mb-0.5 flex items-center gap-1.5">
-              <span className="truncate text-sm font-semibold">{toast.title}</span>
-              {toast.isMention && (
-                <Badge className="h-4 shrink-0 rounded-sm px-1.5 text-3xs font-bold">
-                  @有人@我
-                </Badge>
+            <div
+              className={cn(
+                "rounded-lg p-2",
+                toast.isMention ? "bg-accent text-primary" : "bg-secondary text-secondary-foreground"
               )}
+            >
+              <Bell className="size-4" />
             </div>
-            <p className="line-clamp-2 text-xs leading-relaxed text-secondary-foreground">
-              {toast.body}
-            </p>
-          </div>
 
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="关闭通知"
-            onClick={() => {
-              onDismiss(toast.id);
-            }}
-            className="shrink-0 text-muted-foreground hover:text-foreground"
-          >
-            <X className="size-3.5" />
-          </Button>
-        </div>
-      ))}
+            <div className="min-w-0 flex-1">
+              <div className="mb-0.5 flex items-center gap-1.5">
+                <span className="truncate text-sm font-semibold">{toast.title}</span>
+                {toast.isMention && (
+                  <Badge className="h-4 shrink-0 rounded-sm px-1.5 text-3xs font-bold">
+                    @有人@我
+                  </Badge>
+                )}
+              </div>
+              <p className="line-clamp-2 text-xs leading-relaxed wrap-anywhere text-secondary-foreground">
+                {toast.body}
+              </p>
+            </div>
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="关闭通知"
+              onClick={() => {
+                onDismiss(toast.id);
+              }}
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+            >
+              <X className="size-3.5" />
+            </Button>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
