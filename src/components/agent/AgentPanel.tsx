@@ -160,7 +160,7 @@ export function AgentPanel({ contacts, open, onToggle, conversationKey, conversa
   const draftOptionsLoading = !view && snapshot.draftModelOptions?.state === "loading";
   const waitingForPinnedEffort = draftOptionsLoading && snapshot.draftSession.effort !== null;
   const canSend = view ? view.phase !== "unavailable" && !view.configPending
-    : Boolean(selectedAgent?.available) && !draftConfigUnavailable && !waitingForPinnedEffort;
+    : Boolean(selectedAgent?.available) && !snapshot.catalogLoading && !draftConfigUnavailable && !waitingForPinnedEffort;
   const running = Boolean(view?.busy || view?.sending);
   const error = view?.sendError ?? view?.configError ?? snapshot.createError ?? snapshot.agentsError;
   const shownSessions = allHistory
@@ -268,6 +268,17 @@ export function AgentPanel({ contacts, open, onToggle, conversationKey, conversa
                 loading={snapshot.agentsLoading} locked={snapshot.creating || running}
                 onDraftChange={controller.updateDraftSession}
                 onSetConfig={(id, value) => void controller.setConfig(id, value)} />
+              {!view && snapshot.catalogLoading && (
+                <span role="status" className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <Spinner className="size-3" /> 正在读取模型
+                </span>
+              )}
+              {!view && (snapshot.catalogError || snapshot.draftModelOptions?.state === "unavailable") && (
+                <span className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground" role="status">
+                  {snapshot.catalogError ? "未能读取模型列表" : "未能读取推理强度"}
+                  <Button type="button" size="xs" variant="ghost" onClick={() => void controller.retryCatalog()}>重试</Button>
+                </span>
+              )}
               {draftConfigUnavailable && (
                 <Button type="button" size="xs" variant="outline" disabled={snapshot.creating}
                   onClick={controller.resetDraftConfig} data-testid="agent-reset-draft-config">

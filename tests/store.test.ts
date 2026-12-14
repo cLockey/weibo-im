@@ -110,7 +110,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(14);
+    expect(latestSchemaVersion()).toBe(15);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];

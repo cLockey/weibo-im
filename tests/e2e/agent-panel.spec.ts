@@ -393,6 +393,31 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     expect(Math.abs((restored?.width ?? 0) - widenedWidth)).toBeLessThan(8);
   });
 
+  test("detected Codex offers controls before a prompt and remembers manual model IDs", async ({ page }) => {
+    await page.route("**/api/agent/agents", route => route.fulfill({ json: { ok: true, agents: [
+      { id: "codex", name: "Codex", source: "detected", available: true },
+    ] } }));
+    await page.route("**/api/agent/agents/codex/options", route => route.fulfill({ json: { ok: true, configOptions: [
+      { id: "model", category: "model", name: "Model", type: "select", currentValue: "fast-1",
+        allowCustom: true, provider: "sample", options: [{ value: "fast-1", name: "Fast" }] },
+      { id: "effort", name: "Effort", type: "select", currentValue: "high", options: [{ value: "high", name: "High" }] },
+    ] } }));
+    await openPanel(page);
+    await expect(page.getByTestId("agent-model-summary")).toContainText("fast-1 · 服务商 sample");
+    await expect(page.getByTestId("agent-draft-effort-select")).toBeVisible();
+    await page.getByRole("button", { name: "手填模型" }).click();
+    const id = page.getByRole("textbox", { name: "模型 ID" });
+    await id.fill("https://example.org");
+    await expect(page.getByRole("button", { name: "使用此模型" })).toBeDisabled();
+    await id.fill("vendor/custom-v1");
+    await page.getByRole("button", { name: "使用此模型" }).click();
+    await expect(page.getByTestId("agent-draft-effort-select")).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId("agent-draft-model-select")).toContainText("vendor/custom-v1");
+    await chooseOption(page, "agent-draft-model-select", "跟随 Agent 默认");
+    await expect(page.getByTestId("agent-draft-effort-select")).toBeVisible();
+  });
+
   test("AGT-07: the model switcher reaches the agent and the panel collapses", async ({ page }) => {
     await openPanel(page);
     await expect(page.getByTestId("agent-draft-model-select")).toContainText("跟随 Agent 默认", { timeout: AGENT_TIMEOUT });

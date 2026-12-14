@@ -1,4 +1,5 @@
 import { InvalidParamsError } from "@/server/weibo/errors";
+import { isCustomModelId } from "@/domain/agent/model";
 import { parseConversationKeyParam } from "@/server/weibo/validation";
 import type {
   CreateAgentSessionRequest,
@@ -64,9 +65,17 @@ export function parseCreateSessionBody(body: Record<string, unknown>): CreateAge
     throw new InvalidParamsError("agentId is not a valid Agent identifier");
   }
   const conversationKey = parseConversationKeyParam(body.conversationKey ?? null);
+  const model = optionalShortString(body.model, "model");
+  if (body.customModel !== undefined && typeof body.customModel !== "boolean") {
+    throw new InvalidParamsError("customModel must be a boolean");
+  }
+  if (body.customModel && (body.agentId !== "codex" || !model || !isCustomModelId(model))) {
+    throw new InvalidParamsError("请填写有效的 Codex 模型 ID。");
+  }
   return {
     agentId: body.agentId,
-    model: optionalShortString(body.model, "model"),
+    model,
+    ...(body.customModel ? { customModel: true } : {}),
     effort: optionalShortString(body.effort, "effort"),
     conversationKey: conversationKey ?? undefined,
   };

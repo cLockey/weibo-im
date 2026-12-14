@@ -1,4 +1,6 @@
 import * as transport from "@/client/agent/transport";
+import { readModelPreferences, saveModelPreferences } from "./model-preferences";
+import { isCustomModelId } from "@/domain/agent/model";
 import {
   emptyTranscript,
   mergePendingPrompts,
@@ -69,6 +71,7 @@ export interface AgentDraftSession {
   agentId: AgentId | null;
   model: string | null;
   effort: string | null;
+  customModel?: boolean;
 }
 
 type DraftModelOptions = { state: "loading" } | { state: "ready"; options: AcpConfigOption[] } | { state: "unavailable" };
@@ -86,6 +89,8 @@ export interface AgentSnapshot {
   agents: AgentDescriptor[];
   agentsLoading: boolean;
   agentsError: string | null;
+  catalogLoading: boolean;
+  catalogError: string | null;
   sessions: AgentSessionRecord[];
   sessionsLoading: boolean;
   sessionsError: string | null;
@@ -163,6 +168,8 @@ export class AgentController {
     agents: [],
     agentsLoading: false,
     agentsError: null,
+    catalogLoading: false,
+    catalogError: null,
     sessions: [],
     sessionsLoading: false,
     sessionsError: null,
@@ -208,11 +215,7 @@ export class AgentController {
   /** Timestamps of the stream opens still inside `STREAM_OPEN_WINDOW_MS`. */
   private streamOpens: number[] = [];
 
-  /**
-   * Config options seen for each agent, so the new-session form can offer the real model and
-   * effort choices. They only exist once a session of that agent has been created; before that
-   * the form falls back to the agent's own defaults.
-   */
+  /** Fallback for agents for which only an existing session exposes model options. */
   private knownOptions = new Map<AgentId, AcpConfigOption[]>();
 
   constructor(private options: AgentControllerOptions) {}
@@ -342,16 +345,17 @@ export class AgentController {
     this.sessionsRequest?.abort();
     this.createRequest?.abort();
     this.draftOptionsRequest?.abort();
-    this.publish({ creating: false, draftModelOptions: null });
+    this.publish({ creating: false, catalogLoading: false, draftModelOptions: null });
   };
 
   // --- Agents and session index -----------------------------------------------------------
 
   refreshAgents = async (force: boolean) => {
     this.agentsRequest?.abort();
+    this.draftOptionsRequest?.abort();
     const request = new AbortController();
     this.agentsRequest = request;
-    this.publish({ agentsLoading: true, agentsError: null });
+    this.publish({ agentsLoading: true, agentsError: null, catalogLoading: false, catalogError: null, draftModelOptions: null });
     try {
       const agents = await transport.fetchAgents(force, { signal: request.signal });
       if (!this.running || this.agentsRequest !== request) {
@@ -366,9 +370,9 @@ export class AgentController {
         agentsError: null,
         draftSession: selected?.available || (selected && !preferred?.available)
           ? this.snapshot.draftSession
-          : { agentId: preferred?.id ?? null, model: null, effort: null },
+          : readModelPreferences(preferred?.id ?? null),
       });
-      void this.refreshDraftModelOptions();
+      void this.loadDraftOptions();
     } catch (error: unknown) {
       if (isAbort(error) || !this.running || this.agentsRequest !== request) {
         return;
@@ -453,27 +457,58 @@ export class AgentController {
   updateDraftSession = (patch: Partial<AgentDraftSession>) => {
     const previous = this.snapshot.draftSession;
     const next = { ...previous, ...patch };
-    // A different agent invalidates model and effort, which are per-agent value spaces.
     if (next.agentId !== previous.agentId) {
-      next.model = null;
-      next.effort = null;
+      this.publish({ draftSession: readModelPreferences(next.agentId), createError: null });
+      void this.loadDraftOptions();
+      return;
     }
-    const modelChanged = next.agentId !== previous.agentId || next.model !== previous.model;
-    if (modelChanged && patch.effort === undefined) next.effort = null;
+    if (patch.model !== undefined && !patch.customModel) delete next.customModel;
+    const modelChanged = next.model !== previous.model || next.customModel !== previous.customModel;
+    if (next.customModel || (modelChanged && patch.effort === undefined)) next.effort = null;
+    saveModelPreferences(next);
     this.publish({ draftSession: next, createError: null, ...(modelChanged ? { draftModelOptions: null } : {}) });
-    if (modelChanged) void this.refreshDraftModelOptions();
+    if (modelChanged && !this.snapshot.catalogLoading) void this.refreshDraftModelOptions();
   };
 
-  /** Model and effort options known for an agent, or null before its first session existed. */
+  retryCatalog = () => this.loadDraftOptions();
+
+  /** Only start a disposable session for the selected, handshake-only Agent. */
+  private async loadDraftOptions() {
+    this.draftOptionsRequest?.abort();
+    const agent = this.snapshot.agents.find(({ id }) => id === this.snapshot.draftSession.agentId);
+    if (agent?.available && agent.source === "detected" && !agent.configOptions) {
+      const request = new AbortController();
+      this.draftOptionsRequest = request;
+      this.publish({ catalogLoading: true, catalogError: null, draftModelOptions: null });
+      try {
+        const options = await transport.fetchDraftModelOptions(agent.id, null, { signal: request.signal });
+        if (request.signal.aborted) return;
+        // Keep the Agent's defaults separate from any session's current selection.
+        this.publish({
+          agents: this.snapshot.agents.map((entry) => entry.id === agent.id ? { ...entry, configOptions: options } : entry),
+          catalogLoading: false,
+        });
+      } catch (error) {
+        if (!request.signal.aborted) this.publish({ catalogLoading: false, catalogError: describe(error) });
+        return;
+      }
+    } else {
+      this.publish({ catalogLoading: false, catalogError: null, draftModelOptions: null });
+    }
+    void this.refreshDraftModelOptions();
+  }
+
   optionsForAgent = (agentId: AgentId | null): AcpConfigOption[] | null =>
     agentId
       ? this.snapshot.agents.find((agent) => agent.id === agentId)?.configOptions ?? this.knownOptions.get(agentId) ?? null
       : null;
 
   optionsForDraft = () => {
+    if (this.snapshot.catalogLoading) return null;
     const draft = this.snapshot.draftSession;
     const baseOptions = this.optionsForAgent(draft.agentId);
     const { model, effort } = agentModelOptions(baseOptions);
+    if (draft.customModel) return baseOptions?.filter((option) => option !== effort) ?? null;
     if (!baseOptions || !draft.model || draft.model === model?.currentValue) return baseOptions;
     const options = baseOptions.filter((option) => option !== effort);
     const activeOptions = this.snapshot.draftModelOptions;
@@ -487,9 +522,9 @@ export class AgentController {
   private refreshDraftModelOptions = async () => {
     this.draftOptionsRequest?.abort();
     this.draftOptionsRequest = null;
-    const { agentId, model } = this.snapshot.draftSession;
+    const { agentId, model, customModel } = this.snapshot.draftSession;
     const { model: advertised } = agentModelOptions(this.optionsForAgent(agentId));
-    if (!agentId || !model || model === advertised?.currentValue || !advertised?.options?.some(({ value }) => value === model)) {
+    if (!agentId || !model || customModel || model === advertised?.currentValue || !advertised?.options?.some(({ value }) => value === model)) {
       if (this.snapshot.draftModelOptions) this.publish({ draftModelOptions: null });
       return;
     }
@@ -511,8 +546,10 @@ export class AgentController {
   };
 
   draftConfigUnavailable = () => {
+    if (this.snapshot.catalogLoading) return false;
     const draft = this.snapshot.draftSession;
     const { model, effort } = agentModelOptions(this.optionsForDraft());
+    if (draft.customModel) return !model?.allowCustom || !draft.model || !isCustomModelId(draft.model);
     return (draft.model !== null && !model?.options?.some(({ value }) => value === draft.model))
       || (draft.effort !== null && this.snapshot.draftModelOptions?.state !== "loading"
         && !effort?.options?.some(({ value }) => value === draft.effort));
@@ -536,6 +573,7 @@ export class AgentController {
         {
           agentId: draft.agentId,
           model: draft.model ?? undefined,
+          ...(draft.customModel ? { customModel: true } : {}),
           effort: draft.effort ?? undefined,
           conversationKey: scope[0]?.key,
         },
@@ -592,6 +630,22 @@ export class AgentController {
   private rememberOptions(agentId: AgentId, options: AcpConfigOption[] | null) {
     if (options) {
       this.knownOptions.set(agentId, options);
+    }
+  }
+
+  /** A live change updates the next draft only after the Agent confirms its new values. */
+  private rememberSelection(agentId: AgentId, configId: string, options: AcpConfigOption[]) {
+    const { model, effort } = agentModelOptions(options);
+    if (configId !== model?.id && configId !== effort?.id) return;
+    const next: AgentDraftSession = {
+      agentId,
+      model: typeof model?.currentValue === "string" ? model.currentValue : null,
+      effort: typeof effort?.currentValue === "string" ? effort.currentValue : null,
+    };
+    saveModelPreferences(next);
+    if (this.snapshot.draftSession.agentId === agentId) {
+      if (!this.snapshot.catalogLoading) this.draftOptionsRequest?.abort();
+      this.publish({ draftSession: next, draftModelOptions: { state: "ready", options } });
     }
   }
 
@@ -969,7 +1023,7 @@ export class AgentController {
       return;
     }
     const { draftSession, draftModelOptions } = this.snapshot;
-    if (!newDraft.trim() || this.draftConfigUnavailable()
+    if (!newDraft.trim() || this.snapshot.catalogLoading || this.draftConfigUnavailable()
         || (draftSession.effort !== null && draftModelOptions?.state === "loading")) {
       return;
     }
@@ -1122,6 +1176,7 @@ export class AgentController {
       const record = this.snapshot.view?.record;
       if (record) {
         this.rememberOptions(record.agentId, configOptions);
+        this.rememberSelection(record.agentId, configId, configOptions);
       }
       this.patchView(sessionId, { configOptions, configPending: null });
       void this.refreshDetail(sessionId);

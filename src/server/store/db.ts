@@ -161,6 +161,12 @@ const MIGRATIONS: Migration[] = [
   );`,
   migrateQuoteSources,
   migrateOutgoingQuotes,
+  (database) => {
+    const columns = database.prepare("pragma table_info(agent_sessions)").all();
+    if (columns.length && !columns.some(column => column.name === "custom_model")) {
+      database.exec("alter table agent_sessions add column custom_model integer not null default 0");
+    }
+  },
 ];
 
 export function resolveDatabasePath(): string {

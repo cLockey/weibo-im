@@ -1,10 +1,12 @@
 "use client";
 
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { isCustomModelId } from "@/domain/agent/model";
+import { Input } from "@/components/ui/input";
 import { Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
+  Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -14,11 +16,50 @@ import { agentModelOptions, type AgentDraftSession, type AgentSessionView } from
 
 const FOLLOW_AGENT = "__weibo_im_follow_agent";
 
+function CustomModelDialog({ value, disabled, onApply }: {
+  value: string;
+  disabled: boolean;
+  onApply(model: string): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [input, setInput] = useState(value);
+  const model = input.trim();
+  const valid = isCustomModelId(model);
+  return (
+    <Dialog open={open} onOpenChange={next => { if (next) setInput(value); setOpen(next); }}>
+      <DialogTrigger render={<Button type="button" size="xs" variant="ghost" disabled={disabled} />}>
+        {value ? "编辑模型" : "手填模型"}
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>自定义 Codex 模型</DialogTitle>
+          <DialogDescription>填写当前服务商支持的模型 ID。推理强度沿用 Codex 的配置，首次请求时由服务商确认是否可用。</DialogDescription>
+        </DialogHeader>
+        <form className="space-y-4" onSubmit={event => {
+          event.preventDefault();
+          if (!valid || disabled) return;
+          onApply(model);
+          setOpen(false);
+        }}>
+          <Input aria-label="模型 ID" placeholder="例如 vendor/model-name" value={input} autoComplete="off"
+            maxLength={200} spellCheck={false} onChange={event => setInput(event.target.value)} />
+          {model && !valid && <p role="alert" className="text-sm text-destructive">仅填写模型 ID，请勿输入密钥、网址或空格。</p>}
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" type="button" />}>取消</DialogClose>
+            <Button type="submit" disabled={!valid || disabled}>使用此模型</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function ConfigSelect({
   option,
   pending,
   value,
   defaultAllowed = false,
+  custom = false,
   label,
   onChange,
   testId,
@@ -27,6 +68,7 @@ function ConfigSelect({
   pending: boolean;
   value: string | null;
   defaultAllowed?: boolean;
+  custom?: boolean;
   label?: string;
   onChange(value: string | null): void;
   testId?: string;
@@ -37,9 +79,9 @@ function ConfigSelect({
       group ? `${group} · ${name}` : name,
     ]));
     if (defaultAllowed) labels[FOLLOW_AGENT] = "跟随 Agent 默认";
-    if (value && !Object.hasOwn(labels, value)) labels[value] = `${value}（当前不可用）`;
+    if (value && !Object.hasOwn(labels, value)) labels[value] = custom ? value : `${value}（当前不可用）`;
     return labels;
-  }, [defaultAllowed, option.options, value]);
+  }, [custom, defaultAllowed, option.options, value]);
   const hasCurrentChoice = option.options?.some((choice) => choice.value === value);
 
   return (
@@ -138,9 +180,16 @@ export function AgentOptions({
           value={view ? selectValue(model) : draft.model}
           defaultAllowed={!view}
           label="模型"
+          custom={!view && draft.customModel}
           onChange={(value) => view ? setChoice(model, value) : onDraftChange({ model: value, effort: null })}
           testId={view ? "agent-model-select" : "agent-draft-model-select"}
         />
+      )}
+      {!view && model?.allowCustom && (
+        <CustomModelDialog value={draft.customModel ? draft.model ?? "" : ""} disabled={locked}
+          onApply={id => onDraftChange({
+            model: id, effort: null, customModel: !model.options?.some(choice => choice.value === id),
+          })} />
       )}
       {!view && draftOptionsLoading && (
         <span role="status" className="flex items-center gap-1 px-1 text-xs text-muted-foreground" data-testid="agent-draft-options-loading">
@@ -193,6 +242,13 @@ export function AgentOptions({
             ))}
           </DialogContent>
         </Dialog>
+      )}
+      {model && (
+        <p className="w-full truncate px-1 text-xs text-muted-foreground" data-testid="agent-model-summary"
+          title={(!view && draft.model) || selectValue(model) || undefined}>
+          {view ? "当前" : draft.model ? "已选" : "默认"} · {(!view && draft.model) || selectValue(model) || "未报告"}
+          {" · 服务商 "}{model.provider || "未报告"}
+        </p>
       )}
       {view?.configPending && (
         <span role="status" className="flex items-center gap-1 px-1 text-xs text-muted-foreground">

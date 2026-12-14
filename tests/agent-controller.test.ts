@@ -146,6 +146,150 @@ afterEach(() => {
   controller.stop();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("Agent model picker", () => {
+  const detected: AgentDescriptor = { ...AGENTS[1], source: "detected", available: true, reason: null };
+  const model: AcpConfigOption = {
+    id: "model", name: "Model", type: "select", currentValue: "fast-1", allowCustom: true,
+    options: [{ value: "fast-1", name: "Fast 1" }, { value: "smart-1", name: "Smart 1" }],
+  };
+  const effort: AcpConfigOption = {
+    id: "reasoning_effort", name: "Effort", type: "select", currentValue: "low",
+    options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }],
+  };
+
+  beforeEach(() => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    });
+  });
+
+  async function reopen(agents: AgentDescriptor[]) {
+    controller.stop();
+    vi.mocked(transport.fetchAgents).mockResolvedValue(agents);
+    controller = new AgentController({ conversationKey: null });
+    controller.start();
+    await settle();
+  }
+
+  it("probes only the selected detected agent before prompting and discards stale results", async () => {
+    const stale = deferred<AcpConfigOption[]>();
+    const lookup = vi.spyOn(transport, "fetchDraftModelOptions").mockResolvedValue([model, effort])
+      .mockImplementationOnce(() => stale.promise);
+    await reopen([detected, { ...AGENTS[0], source: "detected" }]);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledWith("codex", null, expect.anything());
+    expect(controller.getSnapshot().catalogLoading).toBe(true);
+    controller.updateDraftSession({ agentId: "claude" });
+    await settle();
+    expect(lookup.mock.calls[0][2]?.signal?.aborted).toBe(true);
+    expect(lookup).toHaveBeenLastCalledWith("claude", null, expect.anything());
+    expect(controller.getSnapshot().catalogLoading).toBe(false);
+    expect(controller.optionsForDraft()).toEqual([model, effort]);
+    stale.resolve([]);
+    await settle();
+    expect(controller.optionsForAgent("codex")).toBeNull();
+    expect(transport.sendPrompt).not.toHaveBeenCalled();
+    const closing = deferred<AcpConfigOption[]>();
+    lookup.mockImplementationOnce(() => closing.promise);
+    await controller.refreshAgents(true);
+    controller.stop();
+    closing.resolve([model]);
+    await settle();
+    expect(lookup.mock.calls.at(-1)?.[2]?.signal?.aborted).toBe(true);
+    expect(controller.optionsForDraft()).toBeNull();
+  });
+
+  it("can retry a failed catalog lookup without losing the question or forcing a model", async () => {
+    vi.spyOn(transport, "fetchDraftModelOptions").mockRejectedValueOnce(new Error("offline")).mockResolvedValue([model]);
+    controller.updateDraft("Keep my question");
+    vi.mocked(transport.fetchAgents).mockResolvedValue([detected]);
+    await controller.refreshAgents(true);
+    await settle();
+    expect(controller.getSnapshot()).toMatchObject({ catalogLoading: false, catalogError: "offline" });
+    expect(controller.draftConfigUnavailable()).toBe(false);
+    await controller.retryCatalog();
+    expect(controller.getSnapshot()).toMatchObject({ catalogError: null, newDraft: "Keep my question" });
+    expect(controller.optionsForDraft()).toEqual([model]);
+  });
+
+  it("still creates a default session if preference storage and discovery both fail", async () => {
+    vi.stubGlobal("localStorage", undefined);
+    vi.spyOn(transport, "fetchDraftModelOptions").mockRejectedValue(new Error("offline"));
+    const create = vi.spyOn(transport, "createSession").mockRejectedValue(new Error("cancelled"));
+    await reopen([detected]);
+    controller.resetDraftConfig();
+    controller.updateDraft("Ask with defaults");
+    await controller.submitDraft();
+    expect(create).toHaveBeenCalledWith(
+      { agentId: "codex", model: undefined, effort: undefined, conversationKey: undefined },
+      expect.anything()
+    );
+  });
+
+  it("remembers choices per Agent, restores them after restart and clears explicit defaults", async () => {
+    const agents = [detected, { ...AGENTS[0], configOptions: [model, effort] }];
+    vi.spyOn(transport, "fetchDraftModelOptions").mockResolvedValue([model, effort]);
+    await reopen(agents);
+    controller.updateDraftSession({ model: "smart-1" });
+    await settle();
+    controller.updateDraftSession({ effort: "high" });
+    controller.updateDraftSession({ agentId: "claude" });
+    expect(controller.getSnapshot().draftSession).toEqual({ agentId: "claude", model: null, effort: null });
+    controller.updateDraftSession({ agentId: "codex" });
+    expect(controller.getSnapshot().draftSession).toMatchObject({ model: "smart-1", effort: "high" });
+    await reopen(agents);
+    expect(controller.getSnapshot().draftSession).toMatchObject({ model: "smart-1", effort: "high" });
+    expect(controller.draftConfigUnavailable()).toBe(false);
+    controller.resetDraftConfig();
+    await reopen(agents);
+    expect(controller.getSnapshot().draftSession).toEqual({ agentId: "codex", model: null, effort: null });
+  });
+
+  it("remembers a confirmed live selection but never a rejected one", async () => {
+    const agent = { ...AGENTS[0], configOptions: [model, effort] };
+    await reopen([agent]);
+    controller.selectSession("s1");
+    await settle();
+    vi.spyOn(transport, "setSessionConfig")
+      .mockResolvedValueOnce([{ ...model, currentValue: "smart-1" }, effort])
+      .mockRejectedValueOnce(new Error("not allowed"));
+    await controller.setConfig("model", "smart-1");
+    await controller.setConfig("model", "fast-1");
+    vi.spyOn(transport, "fetchDraftModelOptions").mockResolvedValue([model, effort]);
+    await reopen([agent]);
+    expect(controller.getSnapshot().draftSession).toMatchObject({ model: "smart-1", effort: "low" });
+  });
+
+  it("pins a manual model without borrowing reasoning levels, and requires adapter support", async () => {
+    const lookup = vi.spyOn(transport, "fetchDraftModelOptions").mockResolvedValue([model, effort]);
+    await reopen([detected]);
+    controller.updateDraftSession({ effort: "high" });
+    const manual = { model: "vendor/custom-1", customModel: true };
+    controller.updateDraftSession(manual);
+    expect(controller.getSnapshot().draftSession.effort).toBeNull();
+    expect(agentModelOptions(controller.optionsForDraft()).effort).toBeUndefined();
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await reopen([detected]);
+    expect(controller.getSnapshot().draftSession).toMatchObject(manual);
+    expect(controller.draftConfigUnavailable()).toBe(false);
+    const create = vi.spyOn(transport, "createSession").mockRejectedValue(new Error("cancelled"));
+    controller.updateDraft("question");
+    await controller.submitDraft();
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ agentId: "codex", ...manual, effort: undefined }), expect.anything());
+    lookup.mockResolvedValue([{ ...model, allowCustom: false }]);
+    await controller.refreshAgents(true);
+    await settle();
+    expect(controller.draftConfigUnavailable()).toBe(true);
+    controller.updateDraftSession({ model: "fast-1" });
+    expect(controller.getSnapshot().draftSession.customModel).toBeUndefined();
+    expect(controller.draftConfigUnavailable()).toBe(false);
+  });
 });
 
 describe("agent sidebar controller", () => {

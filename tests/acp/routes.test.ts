@@ -88,6 +88,33 @@ describe("/api/agent route contracts", () => {
     expect(await unavailable.json()).toMatchObject({ ok: false, error: { code: "MODEL_UNAVAILABLE" } });
   });
 
+  it("reads the detected catalog before any prompt and verifies explicit Codex overrides", async () => {
+    harness = setupAcpHarness();
+    const adapter = {
+      id: "codex" as const, name: "Detected Codex", version: "local", command: process.execPath,
+      args: [path.resolve("tests/fixtures/fake-acp-agent.mjs")], env: { FAKE_CODEX_OVERRIDE: "1" },
+    };
+    vi.mocked(discoverLocalAgents).mockReturnValue([adapter]);
+    const catalog = await getModelOptions(new Request(`${BASE}/api/agent/agents/codex/options`), context("codex"));
+    const result = await catalog.json();
+    expect(result.configOptions).toContainEqual(expect.objectContaining({
+      id: "model", currentValue: "fast-1", provider: "test-provider", allowCustom: true,
+    }));
+    expect(JSON.stringify(result)).not.toContain("hidden@example.org");
+    expect(await (await getSessions()).json()).toMatchObject({ sessions: [] });
+    const input = { agentId: "codex", model: "vendor/special.v1", customModel: true };
+    const created = await createSessionViaRoute(input);
+    expect(created.session).toMatchObject(input);
+    const id = created.session.id;
+    expect((await postPrompt(jsonRequest(`/api/agent/sessions/${id}/prompt`, "POST", { text: "test" }), context(id))).ok).toBe(true);
+    vi.mocked(discoverLocalAgents).mockReturnValue([{ ...adapter, env: {} }]);
+    const changed = await postSession(jsonRequest("/api/agent/sessions", "POST", input));
+    expect(await changed.json()).toMatchObject({ ok: false, error: { code: "MODEL_UNAVAILABLE" } });
+    for (const model of ["", "wrong name", "https://example.org", "sk-invalid", "x[high]"]) {
+      expect((await postSession(jsonRequest("/api/agent/sessions", "POST", { ...input, model }))).status).toBe(400);
+    }
+  });
+
   it("validates session creation input", async () => {
     harness = setupAcpHarness();
     const badAgent = await postSession(jsonRequest("/api/agent/sessions", "POST", { agentId: "gemini" }));

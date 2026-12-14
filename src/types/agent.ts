@@ -52,6 +52,10 @@ export interface AcpConfigOption {
   category?: string | null;
   type: "select" | "boolean";
   currentValue: string | boolean;
+  /** Public provider label reported by the adapter, only on its model selector. */
+  provider?: string;
+  /** The adapter can start a new session with a user-supplied model ID. */
+  allowCustom?: boolean;
   /** Present for `type: "select"`. */
   options?: AcpConfigChoice[];
 }
@@ -69,6 +73,8 @@ export interface AgentSessionRecord {
   title: string | null;
   cwd: string;
   model: string | null;
+  /** Only explicit custom selections may bypass catalog membership when resuming. */
+  customModel?: boolean;
   effort: string | null;
   /** Last IM conversation injected into this session, or null before the first prompt. */
   conversationKey: ConversationKey | null;
@@ -85,6 +91,7 @@ export interface AgentSessionsResponse {
 export interface CreateAgentSessionRequest {
   agentId: AgentId;
   model?: string;
+  customModel?: boolean;
   effort?: string;
   conversationKey?: ConversationKey;
 }

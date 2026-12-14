@@ -20,7 +20,7 @@ import type {
 import type { ConversationKey } from "@/types/api";
 import { getAdapterSpec, resolveAdapter, type AdapterSpec, type ResolvedAdapter } from "./adapters";
 import { CODEX_MODEL_UNAVAILABLE } from "./codex-diagnostics";
-import { currentSelectValue, findConfigOption, selectOffersValue, type ConfigOptionKind } from "./config";
+import { currentSelectValue, findConfigOption, selectOffersValue, withCustomModel, type ConfigOptionKind } from "./config";
 import { composePrompt } from "./context";
 import { ensureAgentWorkspace } from "./env";
 import {
@@ -98,7 +98,7 @@ function recordCurrentConfig(managed: ManagedProcess): void {
   const model = currentSelectValue(managed.configOptions, "model");
   const effort = currentSelectValue(managed.configOptions, "effort");
   if (model !== record.model || effort !== record.effort) {
-    updateAgentSession(record.id, { model, effort, updatedAt: nowSeconds() });
+    updateAgentSession(record.id, { model, customModel: Boolean(model && model === managed.adapter.customModel), effort, updatedAt: nowSeconds() });
   }
 }
 
@@ -179,7 +179,8 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
     deleteAgentSession(record.id);
     throw new NeverPromptedError();
   }
-  const adapter = requireAdapter(record.agentId);
+  const base = requireAdapter(record.agentId);
+  const adapter = record.customModel ? withCustomModel(base, record.model) : base;
   // Rewrites AGENTS.md when this server process has not done so yet; the session keeps its cwd.
   ensureAgentWorkspace();
   const managed = spawnAgentProcess({
@@ -194,6 +195,7 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
       await initializeAgent(managed);
       await loadAgentSession(managed, record.acpSessionId, record.cwd);
       await restoreSessionConfig(managed, record);
+      verifyCustomModel(managed);
       markReady(managed);
       recordCurrentConfig(managed);
     } catch (error: unknown) {
@@ -207,8 +209,16 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
   return managed;
 }
 
+function verifyCustomModel(managed: ManagedProcess) {
+  const requested = managed.adapter.customModel;
+  if (requested && currentSelectValue(managed.configOptions, "model") !== requested) {
+    throw new AcpError("Codex 没有采用手填的模型，请确认模型 ID 或从列表中选择。", 422, "MODEL_UNAVAILABLE");
+  }
+}
+
 export async function createSession(input: CreateAgentSessionRequest): Promise<AgentSessionResponse> {
-  const adapter = requireAdapter(input.agentId);
+  const base = requireAdapter(input.agentId);
+  const adapter = input.customModel ? withCustomModel(base, input.model) : base;
   const workspace = ensureAgentWorkspace();
   const id = randomUUID();
   const managed = spawnAgentProcess({
@@ -221,7 +231,8 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
   managed.ready = (async () => {
     await initializeAgent(managed);
     await createAgentSession(managed, workspace);
-    if (input.model !== undefined) {
+    verifyCustomModel(managed);
+    if (!input.customModel && input.model !== undefined) {
       await selectOption(managed, "model", input.model);
     }
     if (input.effort !== undefined) {
@@ -245,6 +256,7 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
     title: null,
     cwd: workspace,
     model: currentSelectValue(managed.configOptions, "model"),
+    ...(input.customModel ? { customModel: true } : {}),
     effort: currentSelectValue(managed.configOptions, "effort"),
     conversationKey: input.conversationKey ?? null,
     promptCount: 0,
@@ -361,6 +373,7 @@ export async function setSessionConfig(
   const options = await setConfigOption(managed, input.configId, input.value);
   updateAgentSession(id, {
     model: currentSelectValue(options, "model"),
+    customModel: Boolean(managed.adapter.customModel && managed.adapter.customModel === currentSelectValue(options, "model")),
     effort: currentSelectValue(options, "effort"),
     updatedAt: nowSeconds(),
   });

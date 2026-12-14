@@ -9,7 +9,7 @@ export interface AdapterSpec extends LocalAgentProfile {
   source: "custom" | "registry" | "detected";
 }
 
-export type ResolvedAdapter = Omit<AdapterSpec, "env"> & { extraEnv: Record<string, string> };
+export type ResolvedAdapter = Omit<AdapterSpec, "env"> & { extraEnv: Record<string, string>; customModel?: string };
 
 export function listAdapterSpecs(): AdapterSpec[] {
   const profiles = readLocalAgentProfiles();

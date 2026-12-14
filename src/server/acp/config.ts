@@ -1,5 +1,30 @@
 import type * as acp from "@agentclientprotocol/sdk";
 import type { AcpConfigChoice, AcpConfigOption } from "@/types/agent";
+import { isCustomModelId } from "@/domain/agent/model";
+import { InvalidParamsError } from "@/server/weibo/errors";
+import type { ResolvedAdapter } from "./adapters";
+
+/** CODEX_CONFIG is a per-process override. Never edit the user's config.toml. */
+export function withCustomModel(adapter: ResolvedAdapter, model: string | null | undefined): ResolvedAdapter {
+  if (adapter.id !== "codex" || !model || !isCustomModelId(model)) {
+    throw new InvalidParamsError("请为 Codex 填写有效的模型 ID。");
+  }
+  return { ...adapter, customModel: model, extraEnv: { ...adapter.extraEnv, CODEX_CONFIG: JSON.stringify({ model }) } };
+}
+
+/** The status notification also contains account info. Only retain a public routing label. */
+export function codexProvider(params: unknown): string | undefined {
+  if (!params || typeof params !== "object" || !("authStatus" in params)) return;
+  const status = params.authStatus;
+  if (!status || typeof status !== "object" || !("kind" in status)) return;
+  if (status.kind === "account" || status.kind === "api_key") return "OpenAI";
+  if (status.kind === "gateway") {
+    const detail = "detail" in status ? status.detail : undefined;
+    return typeof detail === "string" && /^[\p{L}\p{N}_. -]{1,64}$/u.test(detail) && !/^sk-/i.test(detail)
+      ? detail : "自定义网关";
+  }
+  if (status.kind === "external" && "label" in status && (status.label === "AWS Bedrock" || status.label === "Google Vertex AI")) return status.label;
+}
 
 /**
  * Session config options as the sidebar sees them. ACP allows a select option to group its
