@@ -74,6 +74,7 @@ export default function Home() {
     activeState,
     upstream,
     selectConversation,
+    closeConversation,
     locateMessage,
     locateQuote,
     loadHistory,
@@ -178,6 +179,12 @@ export default function Home() {
       }
     });
   }, [accountId, addToast, locateMessage]);
+  const handleSelectRow = useCallback((key: string | null) => {
+    messageJumpRequest.current++;
+    setMessageJump(null);
+    if (key === null) closeConversation();
+    else if (key !== selectedKey) void selectConversation(key);
+  }, [closeConversation, selectedKey, selectConversation]);
   const handleMessageJump = useCallback(() => setMessageJump(null), []);
 
   return (
@@ -192,7 +199,7 @@ export default function Home() {
           <ConversationList
             contacts={contacts}
             selectedKey={selectedKey}
-            onSelectKey={selectConversation}
+            onSelectKey={handleSelectRow}
             onGroupSettings={openRowSettings}
             filter={filter}
             onFilterChange={setFilter}
@@ -245,8 +252,8 @@ export default function Home() {
           onRetryMessages={retryActiveConversationMessages}
           currentUser={currentUser}
         />
-        {accountId && selectedKey && selectedContact && (
-          <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />
+        {accountId && (
+          <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedContact ? selectedKey : null} onSend={sendMessage} />
         )}
       </WorkspacePanels>
 

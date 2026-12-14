@@ -66,6 +66,7 @@ test("PERF-01: 10k loaded messages keep DOM, search results, and images bounded"
 
   const navigationStartedAt = Date.now();
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await expect(page.getByTestId(`message-${String(1_000_000 + MESSAGE_COUNT)}`)).toBeVisible({
     timeout: 20_000,
   });

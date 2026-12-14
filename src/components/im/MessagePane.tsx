@@ -33,7 +33,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { HISTORY_LOG_LEVEL, useHistoryTrace, type HistoryLogLevel } from "./useHistoryTrace";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -1183,14 +1182,7 @@ export const MessagePane = React.memo(function MessagePane({
   ) : null;
 
   if (!contact || !conversationKey) {
-    return (
-      <>
-        <Empty className="flex-1 border-0 bg-background p-6 select-none">
-          <EmptyDescription>选择一个会话</EmptyDescription>
-        </Empty>
-        {historyDiagnosticPanel}
-      </>
-    );
+    return <div data-testid="empty-conversation" className="flex-1 bg-background" />;
   }
 
   const isGroup = contact.user.type === 2;

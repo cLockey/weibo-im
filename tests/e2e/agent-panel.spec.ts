@@ -12,7 +12,7 @@ const AGENT_TIMEOUT = 30000;
 async function openPanel(page: Page): Promise<void> {
   await setupDeterministicMocks(page);
   await page.goto("/");
-  await expect(page.getByTestId("conversation-group-101")).toBeVisible();
+  await page.getByTestId("conversation-group-101").click();
   await page.getByTestId("agent-panel-toggle").click();
   await expect(page.getByTestId("agent-panel")).toBeVisible();
 }
@@ -136,7 +136,7 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(page.getByTestId("agent-session-list")).toContainText("回放验收", { timeout: 15000 });
 
     await page.reload();
-    await expect(page.getByTestId("conversation-group-101")).toBeVisible();
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("agent-panel")).toBeVisible();
 
     // The panel stays open. The transcript is replayed from the event stream.

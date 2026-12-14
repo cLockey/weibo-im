@@ -86,6 +86,7 @@ const CLASSIFICATION_MESSAGES = {
 test("reopening a group keeps the archived bubble when it has moved beyond the latest 20", async ({ page }) => {
   await setupDeterministicMocks(page, { messagesMap: { "101": CLASSIFICATION_MESSAGES } });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const row = page.getByTestId("message-9104");
   await expect(row.getByText("已撤回", { exact: true })).toBeVisible();
   await page.getByTestId("conversation-group-202").click();
@@ -112,6 +113,7 @@ test("phrase-matching chat stays an authored bubble while typed notices keep the
   });
 
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
 
   for (const messageId of ["9101", "9102"]) {
     const row = page.getByTestId("message-" + messageId);

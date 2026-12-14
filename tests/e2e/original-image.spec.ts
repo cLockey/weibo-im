@@ -25,6 +25,7 @@ test("the chat tries the original and the viewer retries, zooms and saves it", a
     await route.fulfill({ json: { ok: true, file: { filename: "picture.png" } } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const thumbnail = page.getByRole("img", { name: "消息图片", exact: true });
   await expect.poll(() => thumbnail.evaluate((im: HTMLImageElement) => im.naturalWidth)).toBe(320);
   expect(originalRequests).toBe(1);

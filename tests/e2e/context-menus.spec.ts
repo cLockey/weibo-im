@@ -13,10 +13,11 @@ test("copies the original body, selection and link, and opens the same URL as th
   const message = { ...fixture.messages[0], type: 777, sub_type: 888, id: "1004", mid: "1004", content, text: content };
   await setupDeterministicMocks(page, { messagesMap: { "101": { ...fixture, messages: [message] } } });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const row = page.getByTestId("message-1004");
   const bubble = row.locator('[data-slot="message-bubble"]');
   const menu = page.getByRole("menu", { name: "消息操作" });
-  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  const clipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll("\r\n", "\n"));
   await bubble.focus();
   await page.keyboard.press("Shift+F10");
   await menu.getByRole("menuitem", { name: "复制消息文字" }).click();
@@ -96,6 +97,7 @@ test("preserves visible line breaks when copying a selection from the body throu
     url_objects: [{ url_ori: link, status: { user: { screen_name: "Example author" }, text: "Card summary" } }] };
   await setupDeterministicMocks(page, { messagesMap: { "101": { ...fixture, messages: [message] } } });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const selected = await page.getByTestId("message-4100").evaluate(row => {
     const start = row.querySelector('[data-slot="message-text"]')!.firstChild!;
     const end = row.querySelector('[title="Card summary"]')!.firstChild!;
@@ -111,7 +113,7 @@ test("preserves visible line breaks when copying a selection from the body throu
   expect(selected.text).toContain("\n");
   await page.mouse.click(selected.x, selected.y, { button: "right" });
   await page.getByRole("menuitem", { name: "复制所选文字" }).click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(selected.text);
+  await expect.poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll("\r\n", "\n"))).toBe(selected.text);
 });
 
 test("keeps card menus at zoomed viewport edges and freezes the scrollable stream until dismissal", async ({ page }) => {
@@ -123,6 +125,7 @@ test("keeps card menus at zoomed viewport edges and freezes the scrollable strea
   }));
   await setupDeterministicMocks(page, { messagesMap: { "101": { ...fixture, messages: cards } } });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await page.evaluate(() => { document.documentElement.style.zoom = "1.25"; });
   const card = page.locator('[data-slot="message-link-card"]').last();
   await card.scrollIntoViewIfNeeded();

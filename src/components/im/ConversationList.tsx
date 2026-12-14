@@ -50,7 +50,7 @@ import { contactGroupRules, groupException, matchesDesktopReminder } from "@/dom
 interface ConversationListProps {
   contacts: WeiboContact[];
   selectedKey: string | null;
-  onSelectKey: (conversationKey: string) => void;
+  onSelectKey: (conversationKey: string | null) => void;
   onGroupSettings: (id: string, button: HTMLButtonElement) => void;
   filter: IMFilterType;
   onFilterChange: (nextFilter: IMFilterType) => void;
@@ -170,7 +170,7 @@ const ConversationRow = React.memo(function ConversationRow({
 }: {
   contact: WeiboContact;
   selected: boolean;
-  onSelect: (conversationKey: string) => void;
+  onSelect: ConversationListProps["onSelectKey"];
   onGroupSettings: ConversationListProps["onGroupSettings"];
 }) {
   const button = React.useRef<HTMLButtonElement>(null);
@@ -191,9 +191,8 @@ const ConversationRow = React.memo(function ConversationRow({
       type="button"
       variant="ghost"
       data-testid={getConversationTestId(isGroup, contact.user.id)}
-      onClick={() => {
-        onSelect(conversationKey);
-      }}
+      aria-pressed={selected}
+      onClick={() => onSelect(selected ? null : conversationKey)}
       className={cn(
         // A row is a full-bleed strip, not a pill: the primitive's height, radius and centring
         // all have to give way, but its focus ring and hover states are worth keeping.

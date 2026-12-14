@@ -124,6 +124,7 @@ test.describe("automatic older-message pagination", () => {
       await route.fulfill({ json: { ok: true, upstream: SYNTHETIC_UPSTREAM_OK, ...data } });
     });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1064")).toBeAttached();
     await expect(page.getByTestId("load-history")).toHaveCount(0);
     await stream(page).evaluate(el => {
@@ -146,6 +147,7 @@ test.describe("automatic older-message pagination", () => {
         ...messagePage(0, 0, true, String(Number(cursor) - 1)) } });
     });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1060")).toBeAttached();
     await stream(page).evaluate(el => {
       el.scrollTop = 110;
@@ -162,6 +164,7 @@ test.describe("automatic older-message pagination", () => {
   test("level 8 captures a long frame stall separately from missing rows and stops at info", async ({ page }) => {
     await setupDeterministicMocks(page, { messagesMap: { "101": messagePage(1001, 28, false, null) } });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1028")).toBeAttached();
     const panel = page.getByTestId("history-scroll-diagnostics");
     await expect(panel).toHaveCount(0);
@@ -192,6 +195,7 @@ test.describe("automatic older-message pagination", () => {
     await stream(page).evaluate(el => el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -100 })));
     expect(JSON.parse(await snapshot()).entries).toEqual(entries);
     await page.reload();
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1028")).toBeAttached();
     await expect(panel).toHaveCount(0);
   });
@@ -208,6 +212,7 @@ test.describe("automatic older-message pagination", () => {
       historyMessagesMap: { "101": messagePage(81, 20, false, null) },
     });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-101")).toBeInViewport();
     await expect(page.locator("#unread-divider")).toHaveCount(0);
     await expect(page.getByText(/向上加载以查找未读起点/)).toBeVisible();
@@ -224,6 +229,7 @@ test.describe("automatic older-message pagination", () => {
       messagesMap: { "101": messagePage(1, 260, false, null) },
     });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-260")).toBeAttached();
     await expect(page.getByTestId("show-older-window")).toHaveCount(0);
     await expect(page.getByText("已到达最早历史消息起点")).toHaveCount(0);
@@ -287,6 +293,7 @@ test.describe("automatic older-message pagination", () => {
     });
 
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1015")).toBeVisible();
     // Let the initial requestAnimationFrame run. On the reported native path it queued a bottom
     // target but did not execute it because setWindowEnd was already at the same message.
@@ -364,6 +371,7 @@ test.describe("automatic older-message pagination", () => {
     });
 
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("history-scroll-diagnostics")).toBeVisible();
     await expect(page.getByTestId("message-1015")).toBeVisible();
     await wheelToHistoryThreshold(page);
@@ -415,6 +423,7 @@ test.describe("automatic older-message pagination", () => {
     });
 
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1064")).toBeVisible();
     await stream(page).evaluate((element) => {
       const container = element as HTMLElement;
@@ -484,6 +493,7 @@ test.describe("automatic older-message pagination", () => {
     });
 
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1015")).toBeVisible();
     await page.waitForTimeout(500);
     await expect(stream(page)).toHaveCSS("overflow-anchor", "none");
@@ -550,6 +560,7 @@ test.describe("automatic older-message pagination", () => {
       });
     });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1015")).toBeVisible();
     // The fixture opens at its unread divider, matching the reported cold-start path rather than
     // forcing the stream to the latest edge before the wheel gesture begins.
@@ -611,6 +622,7 @@ test.describe("automatic older-message pagination", () => {
     });
 
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1064")).toBeVisible();
     await scrollIntoHistoryThreshold(page);
     const before = await anchorOffset(page, "1001");
@@ -651,6 +663,7 @@ test.describe("automatic older-message pagination", () => {
     });
 
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1064")).toBeVisible();
     await scrollIntoHistoryThreshold(page);
     await expect(page.getByTestId("messages-error")).toBeVisible();
@@ -694,6 +707,7 @@ test.describe("automatic older-message pagination", () => {
     });
 
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1064")).toBeVisible();
     await scrollIntoHistoryThreshold(page);
     await page.getByTestId("conversation-group-202").click();
@@ -738,6 +752,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 960, height: 640 
       await route.fulfill({ json: { ok: true, upstream: SYNTHETIC_UPSTREAM_OK, ...next } });
     });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1020")).toBeVisible();
     for (let step = 1; step <= 15; step++) {
       const anchor = String(1001 - (step - 1) * 20);
@@ -781,6 +796,7 @@ for (const navigation of ["unread", "search"] as const) {
         ...messagePage(937, 64, false, null) } });
     });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("message-1064")).toBeVisible();
     await stream(page).evaluate(element => {
       element.scrollTop = 160;
@@ -826,6 +842,7 @@ test("a poll append cannot consume an in-flight history anchor", async ({ page }
       ...messagePage(937, 64, false, null) } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await expect(page.getByTestId("message-1064")).toBeVisible();
   await scrollIntoHistoryThreshold(page);
   await expect.poll(() => requested).toBe(true);

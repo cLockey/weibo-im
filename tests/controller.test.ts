@@ -52,11 +52,32 @@ beforeEach(async () => {
   } });
   controller.start();
   await vi.advanceTimersByTimeAsync(0);
+  expect(controller.getSnapshot().selectedKey).toBeNull();
+  expect(transport.fetchMessages).not.toHaveBeenCalled();
+  await controller.selectConversation("group:101");
 });
 
 afterEach(() => { controller.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Astro state-machine acceptance", () => {
+  it("keeps the pane closed across refreshes and discards late loads without consuming unread", async () => {
+    const pending = deferred<transport.MessagesResponse>();
+    vi.mocked(transport.fetchMessages).mockReturnValueOnce(pending.promise);
+    const opening = controller.selectConversation("group:202");
+    controller.closeConversation();
+    pending.resolve(page("202"));
+    await opening;
+    await controller.refreshContacts();
+    await controller.acknowledge();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(controller.getSnapshot().selectedKey).toBeNull();
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(5);
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(transport.fetchPoll).not.toHaveBeenCalled();
+    await controller.selectConversation("group:202");
+    expect(controller.getSnapshot().conversations["group:202"].messages).toHaveLength(1);
+  });
+
   it("does not refetch initial messages on unrelated renders or read acknowledgement", async () => {
     await controller.acknowledge();
     await vi.advanceTimersByTimeAsync(0);
@@ -267,7 +288,7 @@ describe("Astro state-machine acceptance", () => {
     controller.start();
     await vi.advanceTimersByTimeAsync(0);
 
-    for (const entry of manyContacts.slice(1, 8)) {
+    for (const entry of manyContacts.slice(0, 8)) {
       controller.selectConversation(`group:${String(entry.user.id)}`);
       await vi.advanceTimersByTimeAsync(0);
     }
@@ -600,6 +621,7 @@ describe("silent session renewal", () => {
     restartWith(renewSession);
     controller.start();
     await vi.advanceTimersByTimeAsync(0);
+    await controller.selectConversation("group:101");
     vi.mocked(transport.fetchContacts).mockRejectedValueOnce(expired());
     vi.mocked(transport.fetchMessages).mockRejectedValueOnce(expired());
     await Promise.all([controller.refreshContacts(), controller.loadConversation()]);

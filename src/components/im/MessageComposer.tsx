@@ -27,7 +27,7 @@ interface Draft {
 interface MessageComposerProps {
   ref?: Ref<ComposerActions>;
   accountId: string;
-  conversationKey: string;
+  conversationKey: string | null;
   onSend: (message: SendMessageRequest) => Promise<void>;
 }
 
@@ -45,7 +45,9 @@ function readEnterMode(): "send" | "newline" {
 }
 
 /** The host keys this component by account. Drafts stay in memory across conversation changes. */
-export function MessageComposer({ ref, accountId, conversationKey, onSend }: MessageComposerProps) {
+export function MessageComposer({ ref, accountId, conversationKey: selected, onSend }: MessageComposerProps) {
+  // Keep all per-account drafts mounted when the reader closes the active conversation.
+  const conversationKey = selected ?? "";
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [enterMode, setEnterMode] = useState(readEnterMode);
   const editor = useRef<ComposerEditorHandle>(null);
@@ -70,7 +72,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
 
   useImperativeHandle(ref, () => ({
     reply(message) {
-      if (pending.current.has(conversationKey)) return;
+      if (!conversationKey || pending.current.has(conversationKey)) return;
       const quote = quoteMessage(message);
       const mention = conversationKey.startsWith("group:") && !message.isSelf && quote.sender ? `@${quote.sender} ` : "";
       flushSync(() => edit(previous => ({ ...previous, quote, mention, text: mention + withoutMention(previous), error: undefined })));
@@ -150,6 +152,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
     event.currentTarget.dataset.dragging = String(!draft.sending);
   }
 
+  if (!selected) return null;
   const shortcut = enterMode === "send" ? "Enter 发送，Shift+Enter 换行" : "Enter 换行，⌘/Ctrl+Enter 发送";
   return (
     <form key={conversationKey} onSubmit={submit} aria-label="撰写消息"

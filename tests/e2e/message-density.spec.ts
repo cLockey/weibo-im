@@ -113,6 +113,7 @@ async function openDenseConversation(page: Page) {
     },
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await expect(getMessageItem(page, "7009")).toBeVisible();
 }
 
@@ -253,6 +254,7 @@ test.describe("S-43 dense message stream", () => {
     });
 
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     const card = getMessageItem(page, "7009").locator('[data-slot="message-image"]');
     await expect(card).toBeVisible();
 

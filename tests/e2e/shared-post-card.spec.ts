@@ -27,6 +27,7 @@ test("loads legacy shared post pictures and keeps unreadable cards usable", asyn
     }
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const cards = page.locator('[data-slot="message-link-card"]');
   const picture = cards.first().getByAltText("缩略图");
   await expect.poll(() => picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);

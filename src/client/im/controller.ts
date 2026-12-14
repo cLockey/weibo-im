@@ -442,10 +442,11 @@ export class ImController {
           if (pending) this.notify(contact, { ...pending, groupNotice });
         }
       }
-      if (!this.snapshot.selectedKey || !contacts.some(contact => getContactConversationKey(contact) === this.snapshot.selectedKey)) {
-        if (contacts[0]) this.selectConversation(getContactConversationKey(contacts[0]));
-        else { this.cancelSelection(); this.publish({ selectedKey: null }); }
-      } else if (!wasEmpty) {
+      if (this.snapshot.selectedKey && !contacts.some(contact => getContactConversationKey(contact) === this.snapshot.selectedKey)) {
+        this.closeConversation();
+      }
+      // An empty pane is an intentional selection. All conversations still receive background reminders.
+      if (!wasEmpty) {
         for (const contact of contacts) {
           const key = getContactConversationKey(contact);
           const previous = existing.get(key);
@@ -490,6 +491,11 @@ export class ImController {
       );
     }
   }
+
+  closeConversation = () => {
+    this.cancelSelection();
+    this.publish({ selectedKey: null, messagesUpstream: null });
+  };
 
   selectConversation = (key: string) => {
     if (!this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) return;
