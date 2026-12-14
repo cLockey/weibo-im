@@ -869,7 +869,9 @@ export class ImController {
     if (!contact) return;
     this.updateContact(key, current => ({ ...current, isMuted: muted ?? !current.isMuted,
       ...(setting !== undefined ? { groupNotificationSetting: setting } : {}) }));
-    this.options.onToast({ title: this.options.privacyMode ? "群通知" : contact.user.name, body: muted !== undefined ? "群通知设置已保存" : contact.isMuted ? "已恢复此会话消息提醒" : "已开启此会话免打扰" });
+    const title = this.options.privacyMode ? (contact.user.type === 2 ? "群通知" : "私信通知") : contact.user.name;
+    const body = muted !== undefined ? "群通知设置已保存" : contact.isMuted ? "已恢复此会话消息提醒" : "已开启此会话免打扰";
+    this.options.onToast({ title, body });
   };
 
   private forgetWithdrawn(key: string, message: WeiboMessage) {

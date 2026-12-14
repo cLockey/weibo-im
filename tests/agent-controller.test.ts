@@ -266,6 +266,28 @@ describe("Agent model picker", () => {
     expect(controller.getSnapshot().draftSession).toMatchObject({ model: "smart-1", effort: "low" });
   });
 
+  it("keeps a manual model usable in new chats after changing the live session effort", async () => {
+    const manual = { agentId: "codex" as const, model: "vendor/custom-1", customModel: true };
+    const session = record("manual", manual);
+    const liveModel = { ...model, currentValue: manual.model, options: [
+      { value: manual.model, name: manual.model, group: "自定义" }, ...model.options!,
+    ] };
+    vi.spyOn(transport, "fetchDraftModelOptions").mockResolvedValue([model, effort]);
+    vi.mocked(transport.fetchSessions).mockResolvedValue([session]);
+    vi.mocked(transport.fetchSessionDetail).mockResolvedValue({
+      ok: true, session, configOptions: [liveModel, effort], busy: false,
+    });
+    vi.spyOn(transport, "setSessionConfig").mockResolvedValue([liveModel, { ...effort, currentValue: "high" }]);
+    await reopen([detected]);
+    controller.selectSession(session.id);
+    await settle();
+    await controller.setConfig(effort.id, "high");
+    expect(controller.getSnapshot().draftSession).toMatchObject({ ...manual, effort: null });
+    await reopen([detected]);
+    expect(controller.getSnapshot().draftSession).toMatchObject({ ...manual, effort: null });
+    expect(controller.draftConfigUnavailable()).toBe(false);
+  });
+
   it("pins a manual model without borrowing reasoning levels, and requires adapter support", async () => {
     const lookup = vi.spyOn(transport, "fetchDraftModelOptions").mockResolvedValue([model, effort]);
     await reopen([detected]);

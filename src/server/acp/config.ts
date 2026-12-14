@@ -23,7 +23,8 @@ export function codexProvider(params: unknown): string | undefined {
     return typeof detail === "string" && /^[\p{L}\p{N}_. -]{1,64}$/u.test(detail) && !/^sk-/i.test(detail)
       ? detail : "自定义网关";
   }
-  if (status.kind === "external" && "label" in status && (status.label === "AWS Bedrock" || status.label === "Google Vertex AI")) return status.label;
+  if (status.kind === "external" && "label" in status &&
+      (status.label === "AWS Bedrock" || status.label === "Google Cloud" || status.label === "Google Vertex AI")) return status.label;
 }
 
 /**

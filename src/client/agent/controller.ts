@@ -634,13 +634,17 @@ export class AgentController {
   }
 
   /** A live change updates the next draft only after the Agent confirms its new values. */
-  private rememberSelection(agentId: AgentId, configId: string, options: AcpConfigOption[]) {
+  private rememberSelection(record: AgentSessionRecord, configId: string, options: AcpConfigOption[]) {
+    const { agentId } = record;
     const { model, effort } = agentModelOptions(options);
     if (configId !== model?.id && configId !== effort?.id) return;
+    // A manual model can expose effort levels for this live session only.
+    const custom = record.customModel && record.model === model?.currentValue;
     const next: AgentDraftSession = {
       agentId,
       model: typeof model?.currentValue === "string" ? model.currentValue : null,
-      effort: typeof effort?.currentValue === "string" ? effort.currentValue : null,
+      ...(custom ? { customModel: true } : {}),
+      effort: !custom && typeof effort?.currentValue === "string" ? effort.currentValue : null,
     };
     saveModelPreferences(next);
     if (this.snapshot.draftSession.agentId === agentId) {
@@ -1176,7 +1180,7 @@ export class AgentController {
       const record = this.snapshot.view?.record;
       if (record) {
         this.rememberOptions(record.agentId, configOptions);
-        this.rememberSelection(record.agentId, configId, configOptions);
+        this.rememberSelection(record, configId, configOptions);
       }
       this.patchView(sessionId, { configOptions, configPending: null });
       void this.refreshDetail(sessionId);

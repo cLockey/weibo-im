@@ -89,6 +89,8 @@ test("privacy mode masks an open chat and Agent scope, persists on reload and re
   await dm.click();
   await expect(title).toHaveText("私信 · ****");
   await expect(page.getByTestId("message-3001")).toContainText("私信消息内容");
+  await page.getByRole("button", { name: "接收消息提醒" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "已开启此会话免打扰" })).toContainText("私信通知");
   await expect(page.locator("body")).not.toContainText(names);
 
   await page.getByRole("button", { name: "关闭隐私模式" }).click();

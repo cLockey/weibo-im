@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { codexProvider } from "@/server/acp/config";
 import { discoverLocalAgents } from "@/server/acp/local-agents";
 import path from "node:path";
 import { NextRequest } from "next/server";
@@ -36,6 +37,13 @@ async function createSessionViaRoute(body: unknown = { agentId: "custom-claude" 
 }
 
 describe("/api/agent route contracts", () => {
+  it("recognizes public Codex cloud providers without forwarding arbitrary account labels", () => {
+    const provider = (label: string) => codexProvider({ authStatus: { kind: "external", label } });
+    expect(provider("Google Cloud")).toBe("Google Cloud");
+    expect(provider("AWS Bedrock")).toBe("AWS Bedrock");
+    expect(provider("example@example.org")).toBeUndefined();
+  });
+
   let harness: AcpHarness | null = null;
 
   afterEach(async () => {
