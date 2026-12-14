@@ -1,5 +1,6 @@
 "use client";
 
+import { usePrivacyMode } from "@/client/im/privacy";
 import React, {
   useCallback,
   useEffect,
@@ -196,6 +197,7 @@ export const MessagePane = React.memo(function MessagePane({
     if (page) void extend("older");
     else loadTailHistory();
   }, [page, extend, loadTailHistory]);
+  const privacy = usePrivacyMode();
   const [bulletinExpanded, setBulletinExpanded] = useState<boolean>(false);
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
   const [dismissedJumpKey, setDismissedJumpKey] = useState<string | null>(null);
@@ -1186,6 +1188,7 @@ export const MessagePane = React.memo(function MessagePane({
   }
 
   const isGroup = contact.user.type === 2;
+  const title = privacy ? (isGroup ? "群聊 · ****" : "私信 · ****") : contact.user.name;
   const isMuted = contact.isMuted;
 
   return (
@@ -1202,13 +1205,13 @@ export const MessagePane = React.memo(function MessagePane({
         <div className="flex min-w-0 items-center gap-3">
           <WeiboAvatar
             src={contact.user.avatar_large || contact.user.profile_image_url}
-            name={contact.user.name}
+            name={title}
             isGroup={isGroup}
             verified={contact.user.verified}
             verifiedType={contact.user.verified_type}
             size="default"
           />
-          <h2 className="truncate text-base font-semibold text-foreground">{contact.user.name}</h2>
+          <h2 className="truncate text-base font-semibold text-foreground">{title}</h2>
         </div>
 
         <div className="flex flex-shrink-0 items-center gap-2">
@@ -1232,7 +1235,7 @@ export const MessagePane = React.memo(function MessagePane({
           </Button>
 
           {isGroup ? <GroupSettings ref={settings} key={scope} accountId={accountId} id={String(contact.user.id)}
-            name={contact.user.name} filter={filter} onFilterSaved={(account, group, next) => {
+            name={title} filter={filter} onFilterSaved={(account, group, next) => {
               setReveal(current => current?.scope === scope ? null : current);
               onBannerFilterSaved(account, group, next);
               requestAnimationFrame(() => {
@@ -1359,7 +1362,7 @@ export const MessagePane = React.memo(function MessagePane({
         </div>
       )}
 
-      {contact.bulletin && (
+      {!privacy && contact.bulletin && (
         <Collapsible
           open={bulletinExpanded}
           onOpenChange={setBulletinExpanded}

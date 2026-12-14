@@ -132,10 +132,11 @@ test("keeps card menus at zoomed viewport edges and freezes the scrollable strea
   const menu = page.getByRole("menu", { name: "消息操作" });
   const log = page.getByRole("log").first();
   const scroll = () => log.evaluate(el => el.scrollTop);
-  const start = await scroll();
-  expect(start).toBeGreaterThan(100);
   await card.getByText("Example author").click({ button: "right" });
   await expect(menu.getByRole("menuitem", { name: "打开链接" })).toBeVisible();
+  // The right-click can scroll the zoomed card into view. Measure the wheel lock once the menu is open.
+  const start = await scroll();
+  expect(start).toBeGreaterThan(100);
   const logBox = (await log.boundingBox())!;
   await page.mouse.move(logBox.x + 20, logBox.y + 30);
   await page.mouse.wheel(0, -250);

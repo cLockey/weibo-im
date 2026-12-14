@@ -270,6 +270,9 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
           newMessages: [{ ...message(`${id}2`, `会话${id}轮询新增`), time: 1700000010 }] } });
       });
       await page.goto(`${origin}/`);
+      await expect(page.getByTestId("empty-conversation")).toBeVisible();
+      assert.deepEqual(reads, []);
+      await page.getByTestId("conversation-group-101").click();
       try { await expect(page.getByTestId("message-1011")).toBeVisible(); }
       catch { throw new Error(JSON.stringify({ errors, body: await page.locator("body").innerText() })); }
       await expect.poll(() => reads.includes("101")).toBe(true);

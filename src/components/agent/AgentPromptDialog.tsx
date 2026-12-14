@@ -5,6 +5,7 @@ import { ArrowUpRight, Copy } from "lucide-react";
 import type { AgentConversationScope } from "@/client/agent/controller";
 import { externalPromptQuestion, formatExternalPrompt } from "@/client/agent/prompt";
 import { fetchAgentCli } from "@/client/agent/transport";
+import { usePrivacyMode } from "@/client/im/privacy";
 import { Button } from "@/components/ui/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger,
@@ -25,9 +26,10 @@ interface HandoffDraft {
 const EMPTY_PREVIEW: PromptPreview = { text: "", error: null, loading: false };
 
 export function AgentPromptDialog({ draft, scope }: { draft: string; scope: AgentConversationScope }) {
+  const privacy = usePrivacyMode();
   const [preview, setPreview] = useState(EMPTY_PREVIEW);
   const [handoff, setHandoff] = useState<HandoffDraft>({ scope, draft });
-  const [feedback, setFeedback] = useState("");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "manual">("idle");
   const textarea = useRef<HTMLTextAreaElement>(null);
   const request = useRef<AbortController | null>(null);
 
@@ -36,7 +38,7 @@ export function AgentPromptDialog({ draft, scope }: { draft: string; scope: Agen
     const loadRequest = new AbortController();
     request.current = loadRequest;
     setPreview({ ...EMPTY_PREVIEW, loading: true });
-    setFeedback("");
+    setCopyStatus("idle");
     try {
       const endpoint = await fetchAgentCli({ signal: loadRequest.signal });
       if (request.current === loadRequest) {
@@ -52,11 +54,11 @@ export function AgentPromptDialog({ draft, scope }: { draft: string; scope: Agen
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(preview.text);
-      setFeedback("已复制，可粘贴到你的 Agent。");
+      setCopyStatus("copied");
     } catch {
       textarea.current?.focus();
       textarea.current?.select();
-      setFeedback("已选中指令，按 Ctrl+C 或 ⌘C 复制。");
+      setCopyStatus("manual");
     }
   };
 
@@ -87,7 +89,9 @@ export function AgentPromptDialog({ draft, scope }: { draft: string; scope: Agen
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md border border-border bg-card px-3 py-2 text-sm">
           <dt className="text-muted-foreground">引用的聊天</dt>
           <dd className="break-words" data-testid="agent-handoff-scope">
-            {handoff.scope.map(({ key, name }) => name ?? key).join("、") || "未添加"}
+            {handoff.scope.map(({ key, name }, index) => privacy
+              ? `${key.startsWith("group:") ? "群聊" : "私信"} ${index + 1}`
+              : name ?? key).join("、") || "未添加"}
           </dd>
           <dt className="text-muted-foreground">问题</dt>
           <dd className="line-clamp-3 break-words" data-testid="agent-handoff-question">
@@ -104,15 +108,23 @@ export function AgentPromptDialog({ draft, scope }: { draft: string; scope: Agen
           <textarea
             ref={textarea}
             readOnly
-            rows={10}
-            value={preview.text}
+            rows={privacy ? 3 : 10}
+            value={privacy ? "隐私模式已隐藏指令预览。复制的完整指令仍包含本机路径及所引用会话的标识。" : preview.text}
+            onCopy={privacy && copyStatus === "manual" ? (event) => {
+              event.preventDefault();
+              event.clipboardData.setData("text/plain", preview.text);
+              setCopyStatus("copied");
+            } : undefined}
             aria-label="给 Agent 的中文指令"
             data-testid="agent-prompt-text"
             className="w-full resize-y rounded-md border border-border bg-muted px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground"
           />
         )}
         <DialogFooter className="items-center justify-end">
-          <span aria-live="polite" className="mr-auto text-xs text-muted-foreground">{feedback}</span>
+          <span aria-live="polite" className="mr-auto text-xs text-muted-foreground">
+            {copyStatus === "copied" && "已复制，可粘贴到你的 Agent。"}
+            {copyStatus === "manual" && "已选中指令，按 Ctrl+C 或 ⌘C 复制。"}
+          </span>
           {preview.error ? (
             <Button type="button" size="sm" onClick={() => void load(handoff)}>重试</Button>
           ) : (

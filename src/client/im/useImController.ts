@@ -1,4 +1,4 @@
-import { useState, useEffect, useSyncExternalStore } from "react";
+import { useState, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import { getContactConversationKey } from "@/domain/im/conversation";
 import { ImController, EMPTY_VIEW, ControllerOptions } from "@/client/im/controller";
 
@@ -8,7 +8,7 @@ export function useImController(options: ControllerOptions) {
   const [controller] = useState(() => new ImController(options));
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
 
-  useEffect(() => { controller.configure(options); }, [controller, options]);
+  useLayoutEffect(() => { controller.configure(options); }, [controller, options]);
 
   useEffect(() => {
     controller.start();

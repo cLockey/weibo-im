@@ -1,5 +1,6 @@
 "use client";
 
+import { usePrivacyMode } from "@/client/im/privacy";
 import { OfflineFiles } from "@/components/backup/OfflineFiles";
 import { offlineResourceUrl } from "@/components/backup/api";
 import React from "react";
@@ -114,6 +115,7 @@ function MessageEmoticon({ run }: MessageEmoticonProps) {
 }
 
 function TextSegmentContent({ segment, query }: { segment: TextSegment; query: string }) {
+  const privacy = usePrivacyMode();
   const ranges = query ? highlightRanges(segment.text, query) : [];
   if (!segment.runs) {
     return <HighlightedText text={segment.text} ranges={ranges} />;
@@ -126,6 +128,10 @@ function TextSegmentContent({ segment, query }: { segment: TextSegment; query: s
     offset += run.kind === "emoticon" ? run.marker.length : run.text.length;
     if (run.kind === "emoticon") {
       children.push(<MessageEmoticon key={`${start}-${run.url}`} run={run} />);
+      continue;
+    }
+    if (privacy && run.kind === "link" && run.text.startsWith("@")) {
+      children.push(<span key={start}>@****</span>);
       continue;
     }
     const within = ranges.filter(range => range.end > start && range.start < offset)
@@ -504,6 +510,7 @@ export function MessageSegments({
   onOpenImage,
   trailing,
 }: MessageSegmentsProps) {
+  const privacy = usePrivacyMode();
   const query = highlightQuery?.trim() ?? "";
   const lastIndex = segments.length - 1;
   let mediaSlot = 0;
@@ -569,15 +576,15 @@ export function MessageSegments({
             data-slot="message-link-card"
             className="group/card mt-2 flex items-center gap-2.5 rounded-lg border border-border bg-background p-2 text-left transition-colors hover:border-primary/50"
           >
-            {segment.imageUrl && (
+            {!privacy && segment.imageUrl && (
               <CardThumbnail key={offline?.digest ?? segment.imageUrl} url={segment.imageUrl} fallbackUrl={segment.fallbackImageUrl} local={offline && offlineResourceUrl(offline)}
                 width={segment.imageWidth} height={segment.imageHeight} />
             )}
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium text-foreground transition-colors group-hover/card:text-primary">
-                {segment.title || "网页卡片分享"}
+                {privacy ? "分享的链接" : segment.title || "网页卡片分享"}
               </span>
-              {segment.summary && (
+              {!privacy && segment.summary && (
                 <span className="line-clamp-2 text-2xs text-muted-foreground" title={segment.summary}>
                   {segment.summary}
                 </span>

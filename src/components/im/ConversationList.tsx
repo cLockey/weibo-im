@@ -1,5 +1,6 @@
 "use client";
 
+import { usePrivacyMode } from "@/client/im/privacy";
 import { hidesBanner } from "@/domain/im/banner-filter";
 
 import React from "react";
@@ -11,6 +12,9 @@ import {
   Bell,
   BellOff,
   CloudOff,
+  Eye,
+  EyeOff,
+  ShieldCheck,
   LogIn,
   RefreshCw,
   Search,
@@ -57,6 +61,7 @@ interface ConversationListProps {
   searchQuery: string;
   onSearchChange: (nextQuery: string) => void;
   globalDnd: boolean;
+  onTogglePrivacy: () => void;
   onToggleGlobalDnd: () => void;
   onOpenSettings: () => void;
   currentUser: AccountProfileResponse["profile"] | null;
@@ -107,11 +112,13 @@ function formatUnreadCount(count: number): string {
  */
 function IconAction({
   label,
+  pressed,
   onClick,
   className,
   children,
 }: {
   label: string;
+  pressed?: boolean;
   onClick: () => void;
   className?: string;
   children: React.ReactNode;
@@ -125,6 +132,7 @@ function IconAction({
             variant="ghost"
             size="icon-xs"
             aria-label={label}
+            aria-pressed={pressed}
             onClick={onClick}
             className={cn("text-muted-foreground hover:text-foreground", className)}
           />
@@ -164,15 +172,18 @@ function ListBanner({
 
 const ConversationRow = React.memo(function ConversationRow({
   contact,
+  position,
   selected,
   onSelect,
   onGroupSettings,
 }: {
   contact: WeiboContact;
+  position: number;
   selected: boolean;
   onSelect: ConversationListProps["onSelectKey"];
   onGroupSettings: ConversationListProps["onGroupSettings"];
 }) {
+  const privacy = usePrivacyMode();
   const button = React.useRef<HTMLButtonElement>(null);
   const conversationKey = getContactConversationKey(contact);
   const isGroup = contact.user.type === 2;
@@ -192,8 +203,12 @@ const ConversationRow = React.memo(function ConversationRow({
       variant="ghost"
       data-testid={getConversationTestId(isGroup, contact.user.id)}
       aria-pressed={selected}
+      aria-label={privacy ? `${isGroup ? "群聊" : "私信"} ${position}${hasUnread ? "，未读" : ""}` : undefined}
       onClick={() => onSelect(selected ? null : conversationKey)}
-      className={cn(
+      className={privacy ? cn(
+        "relative h-14 w-full rounded-xl p-2 hover:bg-surface-hover",
+        selected && "bg-card shadow-2xs ring-2 ring-primary ring-inset hover:bg-card"
+      ) : cn(
         // A row is a full-bleed strip, not a pill: the primitive's height, radius and centring
         // all have to give way, but its focus ring and hover states are worth keeping.
         "h-auto w-full items-start justify-start gap-3 rounded-none border-l-3 p-3 text-left font-normal whitespace-normal",
@@ -211,6 +226,9 @@ const ConversationRow = React.memo(function ConversationRow({
         size="lg"
       />
 
+      {privacy ? (
+        hasUnread && <span aria-hidden className="absolute top-2 left-1/2 ml-3 size-2 rounded-full bg-destructive ring-2 ring-secondary" />
+      ) : (
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex items-baseline justify-between gap-1">
           <span className="flex min-w-0 items-center gap-1">
@@ -259,6 +277,7 @@ const ConversationRow = React.memo(function ConversationRow({
           </span>
         </span>
       </span>
+      )}
     </Button>
   );
   return <MessageActionMenu label="会话操作" trigger={row}>
@@ -279,6 +298,7 @@ export const ConversationList = React.memo(function ConversationList({
   searchQuery,
   onSearchChange,
   globalDnd,
+  onTogglePrivacy,
   onToggleGlobalDnd,
   onOpenSettings,
   currentUser,
@@ -290,6 +310,7 @@ export const ConversationList = React.memo(function ConversationList({
   upstream = null,
   onRetryContacts,
 }: ConversationListProps) {
+  const privacy = usePrivacyMode();
   const upstreamOffline = upstream?.offline;
   // A successful local-history envelope can still require reauthentication.
   // Preserve the error category instead of reducing all degraded reads to "offline".
@@ -313,12 +334,21 @@ export const ConversationList = React.memo(function ConversationList({
   return (
     <aside className="flex h-full w-full min-w-0 flex-col bg-secondary select-none">
       <div className="flex items-center justify-between border-b border-border p-3.5">
-        <div className="flex min-w-0 items-center gap-2.5" data-testid="account-identity">
-          <WeiboAvatar src={currentUser?.avatar} name={displayName} size="sm" />
-          <span className="truncate text-sm font-semibold text-foreground">{displayName}</span>
+        <div className="flex h-8 min-w-0 items-center gap-2.5" data-testid="account-identity">
+          {privacy ? <ShieldCheck className="size-5 shrink-0 text-primary" /> :
+            <WeiboAvatar src={currentUser?.avatar} name={displayName} size="sm" />}
+          <span className="truncate text-sm font-semibold text-foreground">{privacy ? "隐私模式" : displayName}</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <IconAction
+            label={privacy ? "关闭隐私模式" : "开启隐私模式"}
+            pressed={privacy}
+            onClick={onTogglePrivacy}
+            className={privacy ? "bg-primary/10 text-primary hover:text-primary" : undefined}
+          >
+            {privacy ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+          </IconAction>
           <IconAction
             label={globalDnd ? "关闭全局免打扰" : "开启全局免打扰"}
             onClick={onToggleGlobalDnd}
@@ -340,6 +370,7 @@ export const ConversationList = React.memo(function ConversationList({
             <Search className="size-3.5 text-muted-foreground" />
           </InputGroupAddon>
           <InputGroupInput
+            autoComplete="off"
             value={searchQuery}
             onChange={(event) => {
               onSearchChange(event.target.value);
@@ -352,7 +383,7 @@ export const ConversationList = React.memo(function ConversationList({
             aria-label="搜索会话"
             placeholder="搜索联系人、群聊或最近一条消息"
             // `Input` steps its own size up at `md`; the compact sidebar wants one fixed step.
-            className="text-sm md:text-sm"
+            className={cn("text-sm md:text-sm", privacy && "[-webkit-text-security:disc]")}
           />
           {searchQuery && (
             <InputGroupAddon align="inline-end">
@@ -454,7 +485,12 @@ export const ConversationList = React.memo(function ConversationList({
           </ListBanner>
         ))}
 
-      <div className="flex-1 divide-y divide-border overflow-y-auto">
+      <div className={cn(
+        "flex-1 overflow-y-auto",
+        privacy && displayedContacts.length > 0
+          ? "grid grid-cols-[repeat(auto-fill,minmax(3.75rem,1fr))] content-start gap-1 p-2"
+          : "divide-y divide-border"
+      )}>
         {contactsLoading && contacts.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
             <Spinner className="size-5 text-primary" />
@@ -467,12 +503,13 @@ export const ConversationList = React.memo(function ConversationList({
             </EmptyHeader>
           </Empty>
         ) : (
-          displayedContacts.map((contact) => {
+          displayedContacts.map((contact, index) => {
             const conversationKey = getContactConversationKey(contact);
             return (
               <ConversationRow
                 key={conversationKey}
                 contact={contact}
+                position={index + 1}
                 selected={conversationKey === selectedKey}
                 onSelect={onSelectKey}
                 onGroupSettings={onGroupSettings}

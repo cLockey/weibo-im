@@ -1,5 +1,6 @@
 "use client";
 
+import { usePrivacyMode } from "@/client/im/privacy";
 import React, { useEffect, useMemo, useRef } from "react";
 import { AlertCircle, ChevronsDown, RefreshCw, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -70,6 +71,7 @@ export function MessageSearch({
   onExtendHistory,
   onClose,
 }: MessageSearchProps) {
+  const privacy = usePrivacyMode();
   const listRef = useRef<HTMLDivElement>(null);
   const trimmedQuery = query.trim();
 
@@ -125,6 +127,7 @@ export function MessageSearch({
         <Search className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
         <Input
           ref={inputRef}
+          autoComplete="off"
           data-testid="message-search-input"
           value={query}
           autoFocus
@@ -133,7 +136,7 @@ export function MessageSearch({
           onChange={(event) => {
             onQueryChange(event.target.value);
           }}
-          className="h-7 flex-1 bg-card text-sm"
+          className={cn("h-7 flex-1 bg-card text-sm", privacy && "[-webkit-text-security:disc]")}
         />
         {trimmedQuery.length > 0 && (
           <span
@@ -268,13 +271,13 @@ export function MessageSearch({
                     )}
                   >
                     <span className="flex w-full items-center gap-1.5 font-mono text-3xs text-muted-foreground">
-                      <span className="truncate font-sans">{senderLabel(message)}</span>
+                      <span className="truncate font-sans">{privacy ? `匹配 ${matchIndex + 1}` : senderLabel(message)}</span>
                       <span>·</span>
                       <span>{formatSmartTime(message.time || message.created_at)}</span>
                     </span>
-                    <span className="line-clamp-2 w-full text-xs font-normal text-foreground">
+                    {!privacy && <span className="line-clamp-2 w-full text-xs font-normal text-foreground">
                       <HighlightedText text={snippet.text} ranges={snippet.ranges} />
-                    </span>
+                    </span>}
                   </Button>
                 );
               })

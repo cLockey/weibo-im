@@ -4,6 +4,7 @@ import React, { useState, useCallback, useRef } from "react";
 import dynamic from "next/dynamic";
 import { IMFilterType, IMSettings, type WeiboMessage } from "@/types/im";
 import { DEFAULT_SETTINGS } from "@/client/im/notifications";
+import { PrivacyMode, readPrivacyMode, savePrivacyMode } from "@/client/im/privacy";
 import { useImController } from "@/client/im/useImController";
 import { useAccountProfile } from "@/client/im/useAccountProfile";
 import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
@@ -30,6 +31,7 @@ function toConversationKey(value: string | null): ConversationKey | null {
 }
 
 export default function Home() {
+  const [privacy, setPrivacy] = useState(readPrivacyMode);
   const [filter, setFilter] = useState<IMFilterType>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [settings, setSettings] = useState<IMSettings>(DEFAULT_SETTINGS);
@@ -89,10 +91,18 @@ export default function Home() {
     saveDesktopReminder,
     bannerFilterSaved,
   } = useImController({
+    privacyMode: privacy,
     settings,
     onToast: addToast,
     renewSession: renewWeiboSession,
   });
+
+  const handleTogglePrivacy = useCallback(() => {
+    savePrivacyMode(!privacy);
+    setPrivacy(!privacy);
+    setToasts([]);
+    setSearchQuery("");
+  }, [privacy]);
 
   const handleToggleGlobalDnd = useCallback(() => {
     const nextDndState = !settings.doNotDisturb;
@@ -188,6 +198,7 @@ export default function Home() {
   const handleMessageJump = useCallback(() => setMessageJump(null), []);
 
   return (
+    <PrivacyMode value={privacy}>
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
       <WorkspacePanels
         key={accountId}
@@ -206,6 +217,7 @@ export default function Home() {
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             globalDnd={settings.doNotDisturb}
+            onTogglePrivacy={handleTogglePrivacy}
             onToggleGlobalDnd={handleToggleGlobalDnd}
             onOpenSettings={handleOpenSettings}
             currentUser={currentUser}
@@ -258,7 +270,7 @@ export default function Home() {
       </WorkspacePanels>
 
       {rowGroup && rowSettings && <GroupSettings key={rowSettings.account + ":" + rowSettings.id}
-        accountId={rowSettings.account} id={rowSettings.id} name={rowGroup.user.name}
+        accountId={rowSettings.account} id={rowSettings.id} name={privacy ? "群聊 · ****" : rowGroup.user.name}
         fromRow={{ button: rowSettings.button, close: () => setRowSettings(null) }}
         filter={rowGroup.bannerFilter} onFilterSaved={bannerFilterSaved} onSaved={toggleMute}
         reminder={desktopReminderDraft(rowGroup)} onSaveDesktop={saveDesktopReminder} />}
@@ -283,5 +295,6 @@ export default function Home() {
         onDismiss={handleDismissToast}
       />
     </div>
+    </PrivacyMode>
   );
 }

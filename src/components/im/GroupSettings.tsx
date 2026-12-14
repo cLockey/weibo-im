@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useImperativeHandle, useRef, useState, type ComponentProps, type Ref } from "react";
+import { usePrivacyMode } from "@/client/im/privacy";
 import { Settings } from "lucide-react";
 import { Tabs } from "@base-ui/react/tabs";
 import { createPortal } from "react-dom";
@@ -17,6 +18,7 @@ type Props = Omit<ComponentProps<typeof GroupNotificationSettings>, "close"> & {
 };
 
 export function GroupSettings({ ref, filter = emptyBannerFilter, onFilterSaved, fromRow, ...notifications }: Props) {
+  const privacy = usePrivacyMode();
   const { accountId, id, name: groupName } = notifications;
   const [open, setOpen] = useState(!!fromRow);
   function changeOpen(value: boolean) {
@@ -81,7 +83,7 @@ export function GroupSettings({ ref, filter = emptyBannerFilter, onFilterSaved, 
   const confirmation = <Dialog open={!!confirm} onOpenChange={v => { if (!v && !saving) setConfirm(null); }}><DialogContent className="max-h-[90dvh] overflow-y-auto">
       <DialogTitle>{confirm && name(confirm)}</DialogTitle>
       <DialogDescription>{confirm?.kind === "number" ? "将隐藏本群这个编号下无法进一步区分的横幅。已识别类别和其他结构化模板仍按各自的设置处理。" : "将隐藏本群编号、模板原文和参数结构都相同的横幅。昵称等参数值可以不同。"}</DialogDescription>
-      {examples?.map(text => <blockquote key={text} className="border-l-2 pl-3 text-sm">{text}</blockquote>)}
+      {privacy ? <p className="text-sm text-muted-foreground">隐私模式已隐藏横幅示例。</p> : examples?.map(text => <blockquote key={text} className="border-l-2 pl-3 text-sm">{text}</blockquote>)}
       <Button variant="outline" disabled={saving} onClick={() => setConfirm(null)}>取消</Button>
       <Button disabled={saving || !examples?.length} onClick={() => confirm && add(confirm)}>确认在本群隐藏</Button>
       {error && <p role="alert">{error}</p>}
@@ -105,8 +107,8 @@ export function GroupSettings({ ref, filter = emptyBannerFilter, onFilterSaved, 
             {choices.map(choice => <div key={choice.key} className="border-t py-2">
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={filter.keys.includes(choice.key)}
                 disabled={saving} onChange={() => choose(choice)} />{name(choice)}</label>
-              <details className="ml-5 text-xs text-muted-foreground"><summary>协议 {choice.code} · 本群示例 {choice.examples.length}</summary>
-                {choice.examples.map(text => <p className="break-words py-1" key={text}>{text}</p>)}</details>
+              {!privacy && <details className="ml-5 text-xs text-muted-foreground"><summary>协议 {choice.code} · 本群示例 {choice.examples.length}</summary>
+                {choice.examples.map(text => <p className="break-words py-1" key={text}>{text}</p>)}</details>}
             </div>)}
             {undoButton}{error && <p role="alert">{error}</p>}
           </Tabs.Panel>

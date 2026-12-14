@@ -105,6 +105,7 @@ function sameUpstreamSummary(left: UpstreamSummary, right: UpstreamSummary): boo
 }
 
 export interface ControllerOptions {
+  privacyMode?: boolean;
   settings: IMSettings;
   onToast: (toast: { title: string; body: string; isMention?: boolean }) => void;
   /**
@@ -868,7 +869,7 @@ export class ImController {
     if (!contact) return;
     this.updateContact(key, current => ({ ...current, isMuted: muted ?? !current.isMuted,
       ...(setting !== undefined ? { groupNotificationSetting: setting } : {}) }));
-    this.options.onToast({ title: contact.user.name, body: muted !== undefined ? "群通知设置已保存" : contact.isMuted ? "已恢复此会话消息提醒" : "已开启此会话免打扰" });
+    this.options.onToast({ title: this.options.privacyMode ? "群通知" : contact.user.name, body: muted !== undefined ? "群通知设置已保存" : contact.isMuted ? "已恢复此会话消息提醒" : "已开启此会话免打扰" });
   };
 
   private forgetWithdrawn(key: string, message: WeiboMessage) {
@@ -903,9 +904,10 @@ export class ImController {
     if (this.notified.size > 2000) this.notified.delete(this.notified.values().next().value!);
     if (!allowedMention && (settings.notifyOnMentionOnly || settings.doNotDisturb ||
         ((rules ? rules.mode !== "all" : contact.isMuted) && !exception))) return;
-    const body = `${exception ? "[" + exception + "] " : ""}${message.sender_screen_name || "用户"}: ${message.content || message.text || "[图片]"}`;
+    const title = this.options.privacyMode ? "微博私信" : contact.user.name;
+    const body = this.options.privacyMode ? "收到一条新消息" : `${exception ? "[" + exception + "] " : ""}${message.sender_screen_name || "用户"}: ${message.content || message.text || "[图片]"}`;
     if (settings.soundEnabled) playMessageSound();
-    if (settings.desktopNotification) notifyDesktop(contact.user.name, { body, tag: identity });
-    this.options.onToast({ title: contact.user.name, body, isMention: mention });
+    if (settings.desktopNotification) notifyDesktop(title, { body, tag: identity });
+    this.options.onToast({ title, body, isMention: mention });
   }
 }

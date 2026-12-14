@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImController } from "@/client/im/controller";
+import * as notifications from "@/client/im/notifications";
 import * as transport from "@/client/im/transport";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import type { UpstreamStatus } from "@/types/api";
@@ -60,6 +61,18 @@ beforeEach(async () => {
 afterEach(() => { controller.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Astro state-machine acceptance", () => {
+  it("masks both channels of new message notifications immediately after switching on privacy", async () => {
+    const desktop = vi.spyOn(notifications, "notifyDesktop").mockImplementation(() => {});
+    controller.configure({ onToast: toasts, privacyMode: true, settings: {
+      soundEnabled: false, desktopNotification: true, doNotDisturb: false, notifyOnMentionOnly: false,
+    } });
+    vi.mocked(transport.fetchPoll).mockResolvedValue({ ok: true, accountId: "test-account", conversationKey: "group:101",
+      newMessages: [{ ...message("1014", 11), sender_screen_name: "私密昵称" }], upstream: upstreamOk });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(toasts).toHaveBeenCalledExactlyOnceWith({ title: "微博私信", body: "收到一条新消息", isMention: false });
+    expect(desktop).toHaveBeenCalledExactlyOnceWith("微博私信", { body: "收到一条新消息", tag: "group:101:1014" });
+  });
+
   it("keeps the pane closed across refreshes and discards late loads without consuming unread", async () => {
     const pending = deferred<transport.MessagesResponse>();
     vi.mocked(transport.fetchMessages).mockReturnValueOnce(pending.promise);

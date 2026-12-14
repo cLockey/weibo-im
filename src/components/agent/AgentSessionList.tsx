@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertCircle, MessageSquare, RefreshCw, Trash2 } from "lucide-react";
+import { usePrivacyMode } from "@/client/im/privacy";
 import { formatSmartTime } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -20,6 +21,7 @@ interface AgentSessionListProps {
 export function AgentSessionList({
   sessions, agents, loading, error, selectedId, onSelect, onDelete, onRetry,
 }: AgentSessionListProps) {
+  const privacy = usePrivacyMode();
   if (error) {
     return (
       <div className="px-3 py-3 text-xs text-destructive" data-testid="agent-sessions-error">
@@ -48,11 +50,11 @@ export function AgentSessionList({
 
   return (
     <ul className="divide-y divide-border border-y border-border" data-testid="agent-session-list">
-      {sessions.map((session) => {
+      {sessions.map((session, index) => {
         const active = session.id === selectedId;
         const agentName = agents.find((agent) => agent.id === session.agentId)?.name ?? session.agentId;
         const detail = [agentName, session.model, formatSmartTime(session.updatedAt)].filter(Boolean).join(" · ");
-        const title = session.title ?? "未命名对话";
+        const title = privacy ? `对话 ${index + 1}` : session.title ?? "未命名对话";
 
         return (
           <li key={session.id} className={`group flex items-center gap-1 pr-2 hover:bg-muted/50 ${active ? "bg-accent" : ""}`}>
