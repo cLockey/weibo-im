@@ -38,6 +38,11 @@ function clampScale(scale: number): number {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
 }
 
+function isViewerCovered(viewer: HTMLElement) {
+  return viewer.hasAttribute("data-nested-dialog-open") ||
+    !!viewer.closest('[inert], [aria-hidden="true"], [data-base-ui-inert]');
+}
+
 /** Icon-only viewer control: the tooltip and the accessible name are always the same string. */
 function ViewerAction({
   label,
@@ -72,7 +77,8 @@ function ViewerAction({
   );
 }
 
-function ImageViewerContent({ source, onClose, previous, next, index, total, loadingPrevious, previousError }: {
+function ImageViewerContent({ popup, source, onClose, previous, next, index, total, loadingPrevious, previousError }: {
+  popup: React.RefObject<HTMLDivElement | null>;
   source: MessageImageSource; onClose: () => void; previous?: () => void; next?: () => void; index: number; total: number;
   loadingPrevious?: boolean; previousError?: string | null;
 }) {
@@ -105,8 +111,18 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
     setPixels(null);
   }
 
-  const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[role="menu"]'))) return;
+  function handleKeyDown(event: React.KeyboardEvent | KeyboardEvent) {
+    const native = "nativeEvent" in event ? event.nativeEvent : event;
+    if (event.defaultPrevented || native.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.shiftKey && !event.key.startsWith("Arrow") && event.key !== "+") return;
+
+    const viewer = popup.current;
+    if (!viewer || isViewerCovered(viewer)) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target.isContentEditable ||
+        target.closest('input, textarea, select, [role="textbox"], [role="menu"]')) return;
+    // React events from a portal can reach this popup even when another dialog owns focus.
+    if (target !== document.body && target.closest('[role="dialog"], [role="alertdialog"]') !== viewer) return;
     const pan = event.shiftKey;
     switch (event.key) {
       case "ArrowLeft":
@@ -132,12 +148,16 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
     }
     event.preventDefault();
     event.stopPropagation();
+  }
+
+  const handleBodyKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.target === document.body) handleKeyDown(event);
   });
 
   useEffect(() => {
     // WebKit can move focus to the document when a paging button is disabled or disappears.
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleBodyKeyDown);
+    return () => window.removeEventListener("keydown", handleBodyKeyDown);
   }, []);
 
   // Trackpad pinch arrives as a wheel event with `ctrlKey`; it needs a gentler step than a mouse.
@@ -208,6 +228,8 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
 
   return (
     <DialogContent
+      ref={popup}
+      onKeyDown={handleKeyDown}
       showCloseButton={false}
       onWheel={handleWheel}
       // A lightbox is the whole viewport, so the popup's centred card geometry is replaced
@@ -216,7 +238,7 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
     >
       <DialogTitle className="sr-only">图片预览</DialogTitle>
       <DialogDescription className="sr-only">
-        左右方向键切换图片，滚轮或 +/- 缩放，拖拽平移，双击切换缩放，Esc 关闭。
+        左右方向键切换图片，上下方向键、滚轮或 +/- 缩放，Shift 加方向键或拖拽平移，双击切换缩放，0 重置，Esc 关闭。
       </DialogDescription>
 
       <div className="absolute top-4 right-4 z-50 flex items-center gap-2">
@@ -331,18 +353,25 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
 }
 
 export function ImageViewerModal({ images, index, onSelect, onClose, onLoadPrevious, loadingPrevious, previousError }: ImageViewerModalProps) {
+  const popup = useRef<HTMLDivElement>(null);
   if (index < 0) return null;
 
   return (
     <Dialog
       open
-      onOpenChange={(nextOpen) => {
+      onOpenChange={(nextOpen, details) => {
+        // A reopened context menu can be visible one frame before it receives focus.
+        if (details.reason === "escape-key" && popup.current && isViewerCovered(popup.current)) {
+          details.cancel();
+          details.allowPropagation();
+          return;
+        }
         if (!nextOpen) {
           onClose();
         }
       }}
     >
-      <ImageViewerContent source={images[index].source} onClose={onClose}
+      <ImageViewerContent popup={popup} source={images[index].source} onClose={onClose}
         index={index} total={images.length}
         previous={index > 0 ? () => onSelect(images[index - 1].id) : onLoadPrevious}
         loadingPrevious={loadingPrevious} previousError={previousError}
