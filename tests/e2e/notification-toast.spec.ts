@@ -2,8 +2,12 @@ import { expect, test } from "@playwright/test";
 import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACT_GROUP_101 } from "../fixtures/synthetic-data";
 import { setupDeterministicMocks } from "./helpers/mock-network";
 
-for (const [width, height, count] of [[840, 560, 8], [1080, 720, 10]]) {
-  test(`latest reminder stays clickable at ${width}x${height}`, async ({ page, baseURL }) => {
+for (const [width, height, count, wrap] of [
+  [840, 560, 8, false],
+  [1080, 720, 10, false],
+  [1080, 720, 10, true],
+] as const) {
+  test(`latest reminder stays clickable at ${width}x${height}${wrap ? " with wrapped text" : ""}`, async ({ page, baseURL }) => {
     await page.setViewportSize({ width, height });
     await page.clock.install();
     await page.context().route("**/*", route => {
@@ -16,10 +20,11 @@ for (const [width, height, count] of [[840, 560, 8], [1080, 720, 10]]) {
         Reflect.deleteProperty(window, name);
       }
     });
+    const suffix = wrap ? " with enough text to fill both lines of the notification card" : "";
     const newMessages = Array.from({ length: count }, (_, index) => ({
       ...SYNTHETIC_CONTACT_GROUP_101.message,
       id: String(5001 + index), mid: String(5001 + index), time: 1700000501 + index,
-      text: `Reminder ${index + 1}`, content: `Reminder ${index + 1}`,
+      text: `Reminder ${index + 1}${suffix}`, content: `Reminder ${index + 1}${suffix}`,
     }));
     const { getRecordedReads } = await setupDeterministicMocks(page, {
       pollResponseMap: { "101": { accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101", newMessages } },
@@ -41,6 +46,10 @@ for (const [width, height, count] of [[840, 560, 8], [1080, 720, 10]]) {
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
       await expect(cards).toHaveCount(remaining - 1);
     }
+    // A running entrance transform can suppress scroll anchoring and mask a resize regression.
+    await cards.last().evaluate(async card => {
+      await Promise.all(card.getAnimations().map(animation => animation.finished));
+    });
     await page.setViewportSize({ width: 840, height: 560 });
     await page.evaluate(() => { document.documentElement.style.zoom = "1.5"; });
     await expect(cards.last()).toBeInViewport({ ratio: 1 });
@@ -57,12 +66,18 @@ for (const [width, height, count] of [[840, 560, 8], [1080, 720, 10]]) {
     await expect(cards.last()).toBeInViewport({ ratio: 1 });
     // At high zoom the two cards can overlap. Both dismiss targets must still win hit testing.
     await page.setViewportSize({ width: 420, height: 210 });
-    for (const target of [second, cards.last().getByRole("button")]) {
-      await expect.poll(() => target.evaluate(button => {
+    await expect.poll(() => cards.evaluateAll(reminders => {
+      function dismissTarget(card: Element | undefined) {
+        const button = card?.querySelector("button");
+        if (!button) return "missing";
         const box = button.getBoundingClientRect();
-        return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
-      })).toBe(true);
-    }
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        return button.contains(document.elementFromPoint(x, y)) ? "hit" : { x, y };
+      }
+      return { keyboard: dismissTarget(reminders[1]), latest: dismissTarget(reminders.at(-1)) };
+    })).toEqual({ keyboard: "hit", latest: "hit" });
+    await expect(cards.last()).toBeInViewport({ ratio: 1 });
     await expect(second).toBeFocused();
     await expect(second).toBeInViewport({ ratio: 1 });
     await page.keyboard.press("Enter");

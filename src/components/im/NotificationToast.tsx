@@ -34,8 +34,9 @@ export function NotificationToastContainer({ toasts, onDismiss }: NotificationTo
   return (
     <div
       ref={viewport}
-      // Anchor overflow at the bottom while keeping the cards and their tab order chronological.
-      className="pointer-events-none fixed top-0 right-0 z-50 flex max-h-full w-full max-w-[calc(var(--container-sm)+2rem)] flex-col-reverse overflow-y-auto overscroll-contain select-none"
+      // Let reverse flex keep the newest card at the bottom. Browser scroll anchoring can
+      // otherwise pin an older card during resize and push the newest one below the viewport.
+      className="pointer-events-none fixed top-0 right-0 z-50 flex max-h-full w-full max-w-[calc(var(--container-sm)+2rem)] flex-col-reverse overflow-y-auto overscroll-contain [overflow-anchor:none] select-none"
     >
       <div className="flex shrink-0 flex-col gap-2 p-4">
         {toasts.map((toast) => (
@@ -44,9 +45,9 @@ export function NotificationToastContainer({ toasts, onDismiss }: NotificationTo
             role="status"
             className={cn(
               "pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 text-foreground shadow-lg backdrop-blur-md transition-all duration-300 animate-in fade-in slide-in-from-top-3",
-              // A new arrival must not move the keyboard's current dismiss target out of sight.
-              // If two cards cannot fit at high zoom, keep the newest close button above the older card.
-              "has-[:focus-visible]:sticky has-[:focus-visible]:top-2 has-[:focus-visible]:z-10 last:z-20",
+              // Use the full height for the focused dismiss target when two-line cards overlap.
+              // Keep the newest card in front without changing the tab order.
+              "has-[:focus-visible]:sticky has-[:focus-visible]:top-0 has-[:focus-visible]:z-10 last:z-20",
               toast.isMention
                 ? "border-primary/50 bg-warning-surface/95 ring-2 ring-primary/25"
                 : "border-border bg-card/95"
