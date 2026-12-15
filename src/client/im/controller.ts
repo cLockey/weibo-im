@@ -6,7 +6,8 @@ import {
   parseConversationKey,
   reconcileContacts,
 } from "@/domain/im/conversation";
-import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention } from "@/domain/im/message";
+import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention, isMessageRecalled } from "@/domain/im/message";
+import { parseMessageContent } from "@/domain/im/message-content";
 import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
 import type { DesktopGroupReminder } from "@/types/im";
 import { canRevealMessage, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
@@ -23,6 +24,7 @@ export interface ConversationViewState {
   error: string | null;
   readState: "idle" | "pending" | "acknowledged" | "error";
   readError: string | null;
+  awaitingBodyId: string | null;
   initialUnreadCount: number;
   openingLatestId: string | null;
   /** A search-driven backward extension of this conversation's window is paging right now. */
@@ -35,6 +37,7 @@ export interface ImSnapshot {
   accountId: string;
   /** A new login can reuse both the account ID and every message ID. */
   toastSession: symbol | null;
+  readVerification: "checking" | "failed" | null;
   contacts: WeiboContact[];
   contactsLoading: boolean;
   contactsError: string | null;
@@ -122,12 +125,35 @@ export interface ControllerOptions {
 
 export const EMPTY_VIEW: ConversationViewState = {
   messages: [], loading: false, loadingHistory: false, hasMoreHistory: false,
-  nextCursor: null, error: null, readState: "idle", readError: null,
+  nextCursor: null, error: null, readState: "idle", readError: null, awaitingBodyId: null,
   initialUnreadCount: 0, openingLatestId: null,
   searchExtending: false, searchExtendError: null,
 };
 
 type RequestKind = "load" | "history" | "poll" | "read" | "extend";
+
+function newerThan(id: string, baseline: string) {
+  return /^\d+$/.test(id) && /^\d+$/.test(baseline) && BigInt(id) > BigInt(baseline);
+}
+
+// A timestamp or mention badge alone paints a bubble even when the body is missing.
+function hasBody(message: WeiboMessage) {
+  return !message.summaryOnly && (isMessageRecalled(message) ||
+    parseMessageContent(message).some(segment => segment.kind !== "text" || segment.text.trim().length > 0));
+}
+
+export function waitingForReadBody(view: ConversationViewState) {
+  const latest = view.messages.at(-1);
+  return !!view.awaitingBodyId || (!!latest && !hasBody(latest));
+}
+
+// A successful HTTP response can contain only an older local archive. Only a
+// healthy latest page (including a subsequent poll) can verify the opening unread.
+function pendingBody(target: string | null, messages: WeiboMessage[], upstream: UpstreamStatus) {
+  if (!target || upstream.status !== "ok") return target;
+  return messages.some(message => (getMessageId(message) === target || newerThan(getMessageId(message), target)) &&
+    hasBody(message)) ? null : target;
+}
 
 /** Per-page size for search extension; the messages route caps `count` at 100. */
 const EXTEND_PAGE_SIZE = 100;
@@ -153,7 +179,7 @@ function sameUpstreamState(left: UpstreamStatus | null, right: UpstreamStatus): 
 
 export class ImController {
   private snapshot: ImSnapshot = {
-    accountId: "", toastSession: null, contacts: [], contactsLoading: true, contactsError: null, contactsErrorCode: null,
+    accountId: "", toastSession: null, readVerification: null, contacts: [], contactsLoading: true, contactsError: null, contactsErrorCode: null,
     selectedKey: null, conversations: {},
     contactsUpstream: null, messagesUpstream: null, upstream: EMPTY_UPSTREAM_SUMMARY,
   };
@@ -176,7 +202,7 @@ export class ImController {
   private accessSequence = 0;
   private renewal: Promise<boolean> | null = null;
   private lastRenewalAt = -Infinity;
-  /** Bumped by every desktop credential change, so a renewal result can tell it is obsolete. */
+  /** A contact refresh can discover an account change before the desktop signals it. */
   private sessionEpoch = 0;
 
   constructor(private options: ControllerOptions) {}
@@ -207,6 +233,7 @@ export class ImController {
     }
 
     // A foreground restore should not wait for whichever background deadline happened to be armed.
+    this.publish({ readVerification: "checking" });
     void this.refreshContacts();
     this.resumeActiveConversation();
   };
@@ -342,7 +369,7 @@ export class ImController {
     this.pendingGroupHistory.clear();
     this.conversationAccess.clear();
     this.accessSequence = 0;
-    this.publish({ accountId: "", contacts: [], selectedKey: null, conversations: {},
+    this.publish({ accountId: "", readVerification: null, contacts: [], selectedKey: null, conversations: {},
       contactsLoading: false, contactsError: message, contactsErrorCode: code,
       contactsUpstream: null, messagesUpstream: null });
   }
@@ -385,8 +412,9 @@ export class ImController {
       if (!renew || Date.now() - this.lastRenewalAt < SESSION_RENEWAL_COOLDOWN_MS) return false;
       this.lastRenewalAt = Date.now();
       this.renewal = renew().catch(() => false).finally(() => {
-        if (epoch === this.sessionEpoch) this.renewal = null;
+        if (this.sessionEpoch === epoch) this.renewal = null;
       });
+      this.publish({ readVerification: "checking" });
     }
     void this.renewal.then((renewed) => {
       if (!this.running || epoch !== this.sessionEpoch) return;
@@ -409,6 +437,7 @@ export class ImController {
     const capturedVersions = new Map(this.contactVersions);
     const wasEmpty = !this.snapshot.accountId;
     if (wasEmpty) this.publish({ contactsLoading: true, contactsError: null, contactsErrorCode: null });
+    else if (this.snapshot.readVerification === "failed") this.publish({ readVerification: "checking" });
     try {
       const result = await transport.fetchContacts({ signal: request.signal });
       if (!this.running || request.signal.aborted || this.contactsRequest !== request) return;
@@ -448,11 +477,15 @@ export class ImController {
         : result.upstream;
       // Local history masked the expiry; the banner already prompts, and a renewal may clear it.
       if (result.upstream.error?.code === "SESSION_EXPIRED") this.renewSession(() => {});
-      if (this.snapshot.accountId !== result.accountId || contacts !== this.snapshot.contacts ||
+      // Cached contacts can identify a list without verifying a resumed session.
+      const readVerification = this.renewal ? "checking" :
+        result.upstream.status !== "ok" && (this.snapshot.readVerification || !this.snapshot.accountId) ? "failed" : null;
+      if (this.snapshot.readVerification !== readVerification ||
+          this.snapshot.accountId !== result.accountId || contacts !== this.snapshot.contacts ||
           (!this.snapshot.toastSession && result.upstream.status === "ok") ||
           this.snapshot.contactsLoading || this.snapshot.contactsError !== null ||
           this.snapshot.contactsErrorCode !== null || nextUpstream !== this.snapshot.contactsUpstream) {
-        this.publish({ accountId: result.accountId, contacts, contactsLoading: false,
+        this.publish({ accountId: result.accountId, readVerification, contacts, contactsLoading: false,
           contactsError: null, contactsErrorCode: null, contactsUpstream: nextUpstream });
       }
       for (const contact of contacts) {
@@ -493,7 +526,8 @@ export class ImController {
       const code = error instanceof transport.ImTransportError ? error.code : null;
       // The renewal settles what the list shows; a prompt now would only flash.
       if (code === "SESSION_EXPIRED" && this.renewal) return;
-      this.publish({ contactsLoading: false, contactsError: message, contactsErrorCode: code });
+      this.publish({ contactsLoading: false, contactsError: message, contactsErrorCode: code,
+        readVerification: this.snapshot.readVerification ? "failed" : null });
     } finally {
       if (this.running && this.contactsRequest === request) {
         this.scheduleContactsRefresh();
@@ -611,7 +645,9 @@ export class ImController {
       const keepTail = overlap && result.hasMore && cached?.nextCursor && result.nextCursor &&
         /^\d+$/.test(cached.nextCursor) && /^\d+$/.test(result.nextCursor) && BigInt(cached.nextCursor) < BigInt(result.nextCursor);
       this.publish({ messagesUpstream: result.upstream });
-      this.patchView(key, { messages, loading: false, hasMoreHistory: keepTail ? cached.hasMoreHistory : result.hasMore,
+      const target = openingUnread || contact.hasMention ? getMessageId(contact.message) : null;
+      this.patchView(key, { messages, loading: false, awaitingBodyId: pendingBody(target, result.messages, result.upstream),
+        hasMoreHistory: keepTail ? cached.hasMoreHistory : result.hasMore,
         nextCursor: keepTail ? cached.nextCursor : result.nextCursor, openingLatestId: openingUnread > 0 && messages.length
           ? getMessageId(messages[messages.length - 1]) : null });
       this.schedulePoll();
@@ -737,19 +773,22 @@ export class ImController {
       const incoming = mergeMessages([], result.newMessages);
       incoming.forEach(message => this.forgetWithdrawn(key, message));
       const priorContact = this.snapshot.contacts.find(contact => getContactConversationKey(contact) === key);
+      const activeView = this.snapshot.conversations[key];
+      const awaitingBodyId = pendingBody(activeView.awaitingBodyId, incoming, result.upstream);
       const fresh = incoming.filter(message => {
+        // Rows filling the opening gap were already counted in the contact summary.
+        if (activeView.awaitingBodyId && !newerThan(getMessageId(message), activeView.awaitingBodyId)) return false;
         const prior = previousRows.get(getMessageId(message));
         return !prior || (priorContact?.bannerFilter?.enabled && prior.summaryOnly && !message.summaryOnly);
       });
       const messages = mergeMessages(before, incoming);
-      const activeView = this.snapshot.conversations[key];
       const upstreamChanged = !sameUpstreamState(this.snapshot.messagesUpstream, result.upstream);
-      if (messages !== before || activeView.error !== null || upstreamChanged) {
+      if (messages !== before || activeView.error !== null || upstreamChanged || awaitingBodyId !== activeView.awaitingBodyId) {
         this.publish({
           messagesUpstream: upstreamChanged ? result.upstream : this.snapshot.messagesUpstream,
           conversations: {
             ...this.snapshot.conversations,
-            [key]: { ...activeView, messages, error: null },
+            [key]: { ...activeView, messages, awaitingBodyId, error: null },
           },
         });
       }
@@ -784,10 +823,11 @@ export class ImController {
   }
 
   acknowledge = async (manual = false) => {
-    const key = this.snapshot.selectedKey;
+    const { accountId, selectedKey: key } = this.snapshot;
+    if (!this.running || !accountId || this.snapshot.readVerification || this.snapshot.upstream.sessionExpired) return;
     const view = key ? this.snapshot.conversations[key] : null;
     const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
-    if (!key || !view || !contact || view.loading || view.error || view.readState === "pending" ||
+    if (!key || !view?.messages.length || waitingForReadBody(view) || !contact || view.loading || view.error || view.readState === "pending" ||
         (!manual && view.readState === "error") || (!contact.unread_count && !contact.hasMention) ||
         typeof document === "undefined" || document.visibilityState !== "visible") return;
     const unreadSnapshot = contact.unread_count;
@@ -797,7 +837,7 @@ export class ImController {
     this.patchView(key, { readState: "pending", readError: null });
     try {
       await transport.postRead({ ...parseConversationKey(key), signal: request.signal,
-        expectedAccountId: this.snapshot.accountId });
+        expectedAccountId: accountId });
       if (!current()) return;
       this.acknowledgedLatest.set(key, latestId);
       this.updateContact(key, latest => ({ ...latest,

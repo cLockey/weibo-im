@@ -96,7 +96,7 @@ describe("Route Integration Contracts", () => {
       const requestItem = new NextRequest("http://localhost:3107/api/weibo/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: "101", isGroup: true }),
+        body: JSON.stringify({ accountId: "uid:9001", id: "101", isGroup: true }),
       });
       const responseItem = await postRead(requestItem);
       expect(responseItem.status).toBe(401);
@@ -150,7 +150,7 @@ describe("Route Integration Contracts", () => {
       const requestItem = new NextRequest("http://localhost:3107/api/weibo/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: "101", isGroup: true }),
+        body: JSON.stringify({ accountId: "uid:9001", id: "101", isGroup: true }),
       });
       const responseItem = await postRead(requestItem);
       expect(responseItem.status).toBeGreaterThanOrEqual(400);
@@ -298,6 +298,28 @@ describe("Route Integration Contracts", () => {
       process.env.WEIBO_COOKIE = "fake-test-only";
     });
 
+    it.each([undefined, "", "uid:9002", ["uid:9001"]])("requires the current account for reads (%j)", async accountId => {
+      global.fetch = vi.fn();
+      const response = await postRead(new NextRequest("http://localhost/api/weibo/read", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountId, id: "101", isGroup: true }),
+      }));
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: "ACCOUNT_MISMATCH" } });
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    it("checks the session after the read body has arrived", async () => {
+      const request = new NextRequest("http://localhost/api/weibo/read", { method: "POST" });
+      vi.spyOn(request, "json").mockImplementation(async () => {
+        delete process.env.WEIBO_COOKIE;
+        return { accountId: "uid:9001", id: "303", isGroup: false };
+      });
+      global.fetch = vi.fn();
+      expect((await postRead(request)).status).toBe(401);
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
     it("sends correct clear_unread target URL and parameters for group chat", async () => {
       let recordedUrl = "";
       let recordedMethod = "";
@@ -320,7 +342,7 @@ describe("Route Integration Contracts", () => {
       const requestItem = new NextRequest("http://localhost:3107/api/weibo/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: "101", isGroup: true }),
+        body: JSON.stringify({ accountId: "uid:9001", id: "101", isGroup: true }),
       });
       const responseItem = await postRead(requestItem);
       expect(responseItem.status).toBe(200);
@@ -350,7 +372,7 @@ describe("Route Integration Contracts", () => {
       const requestItem = new NextRequest("http://localhost:3107/api/weibo/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: "303", isGroup: false }),
+        body: JSON.stringify({ accountId: "uid:9001", id: "303", isGroup: false }),
       });
       const responseItem = await postRead(requestItem);
       expect(responseItem.status).toBe(200);
