@@ -187,7 +187,11 @@ export function ComposerEditor({ ref, value, readOnly, shortcut, enterMode, onCh
           else if (original && (!event.clipboardData.files.length || event.clipboardData.files[0].type === "image/png"))
             onWeiboImage(original.fid);
           else if (event.clipboardData.files.length) onFiles(event.clipboardData.files);
-          else insertDraftText(event.clipboardData.getData("text/plain"));
+          else {
+            // Native insertText with an empty string deletes the current selection.
+            const text = event.clipboardData.getData("text/plain");
+            if (text) insertDraftText(text);
+          }
         }}
         onCopy={event => {
           const range = selectionWithin(event.currentTarget);
