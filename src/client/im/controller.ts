@@ -560,7 +560,7 @@ export class ImController {
       : "unavailable";
   };
 
-  locateQuote = async (reply: WeiboMessage, signal: AbortSignal, onUpstream: () => void, reading?: WeiboMessage[]): Promise<string | null> => {
+  locateQuote = async (reply: WeiboMessage, depth: number, signal: AbortSignal, onUpstream: () => void, reading?: WeiboMessage[]): Promise<string | null> => {
     const { selectedKey: key, accountId } = this.snapshot;
     if (!key || !accountId) return null;
     const generation = this.generation;
@@ -580,7 +580,7 @@ export class ImController {
         if (upstream) onUpstream();
         return transport.fetchQuoteRecord(accountId, key, id, upstream, resolveReply, signal);
       },
-    });
+    }, depth);
   };
 
   setLike = async (messageId: string, selected: boolean) => {

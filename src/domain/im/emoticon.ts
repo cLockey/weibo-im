@@ -11,12 +11,21 @@ import { getWeiboEmotionUrl } from "./weibo-emotions";
 const WEIBO_EMOTICON_BASE_URL =
   "https://img.t.sinajs.cn/t4/appstyle/expression/emimage/";
 
-const INLINE_TOKEN = /\[\/([0-9a-z]+\.png)\]|\[([^\[\]\s/]+)\]|https?:\/\/[^\s<>"'【】「」（），。！？；、\[\]]+|(?<![A-Za-z0-9_.%+@-])@([\p{L}\p{M}\d_·-]+)/giu;
+const INLINE_TOKEN = /\[\/([0-9a-z]+\.png)\]|\[([^\[\]\s/@]+)\]|https?:\/\/[^\s<>"'【】「」（），。！？；、\[\]]+|(?<![A-Za-z0-9_.%+@-])@([\p{L}\p{M}\d_·-]+)/giu;
 
 export type MessageTextRun =
   | { kind: "text"; text: string }
   | { kind: "link"; text: string; url: string; label?: string }
   | { kind: "emoticon"; marker: string; url: string };
+
+/** Keep plain-text previews consistent with the privacy treatment of chat mentions. */
+export function maskMessageMentions(text: string, knownNames?: readonly string[]): string {
+  if (!text.includes("@")) return text;
+  return parseMessageTextRuns(text, knownNames).map(run => {
+    if (run.kind === "emoticon") return run.marker;
+    return run.kind === "link" && run.text.startsWith("@") ? "@****" : run.text;
+  }).join("");
+}
 
 /** Splits the body without changing the source text searched and copied by the reader. */
 export function parseMessageTextRuns(text: string, knownNames: readonly string[] = []): MessageTextRun[] {

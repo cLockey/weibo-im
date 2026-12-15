@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { WeiboMessage } from "@/types/im";
 import { Button } from "@/components/ui/button";
 
-export type LocateQuote = (reply: WeiboMessage, signal: AbortSignal, onUpstream: () => void, reading?: WeiboMessage[]) => Promise<string | null>;
+export type LocateQuote = (reply: WeiboMessage, depth: number, signal: AbortSignal, onUpstream: () => void, reading?: WeiboMessage[]) => Promise<string | null>;
 type Phase = "local" | "upstream" | "missing" | "failed";
 const captions: Record<Phase, string> = {
   local: "正在查找原消息…", upstream: "正在查找更早的聊天记录…",
@@ -11,7 +11,7 @@ const captions: Record<Phase, string> = {
 
 export function useQuoteLookup(locate: LocateQuote, choose: (id: string) => void) {
   const active = useRef<AbortController | null>(null);
-  const [feedback, setFeedback] = useState<{ reply: WeiboMessage; phase: Phase } | null>(null);
+  const [feedback, setFeedback] = useState<{ reply: WeiboMessage; depth: number; phase: Phase } | null>(null);
   const cancel = useCallback(() => {
     active.current?.abort();
     active.current = null;
@@ -19,7 +19,7 @@ export function useQuoteLookup(locate: LocateQuote, choose: (id: string) => void
   }, []);
   useLayoutEffect(() => () => active.current?.abort(), []);
 
-  const open = useCallback((reply: WeiboMessage) => {
+  const open = useCallback((reply: WeiboMessage, depth: number) => {
     cancel();
     const request = new AbortController();
     active.current = request;
@@ -27,22 +27,23 @@ export function useQuoteLookup(locate: LocateQuote, choose: (id: string) => void
     let visible = false;
     const timer = window.setTimeout(() => {
       visible = true;
-      if (!request.signal.aborted) setFeedback({ reply, phase });
+      if (!request.signal.aborted) setFeedback({ reply, depth, phase });
     }, 100);
-    void locate(reply, request.signal, () => {
+    void locate(reply, depth, request.signal, () => {
       phase = "upstream";
-      if (visible && !request.signal.aborted) setFeedback({ reply, phase });
+      if (visible && !request.signal.aborted) setFeedback({ reply, depth, phase });
     }).then(id => {
       if (request.signal.aborted) return;
       if (id) {
         setFeedback(null);
         choose(id);
-      } else setFeedback({ reply, phase: "missing" });
+      } else setFeedback({ reply, depth, phase: "missing" });
     }).catch(() => {
-      if (!request.signal.aborted) setFeedback({ reply, phase: "failed" });
+      if (!request.signal.aborted) setFeedback({ reply, depth, phase: "failed" });
     }).finally(() => window.clearTimeout(timer));
   }, [cancel, choose, locate]);
-  return { feedback, open, cancel };
+  const retry = () => { if (feedback) open(feedback.reply, feedback.depth); };
+  return { feedback, open, cancel, retry };
 }
 
 export function QuoteFeedback({ phase, cancel, retry }: { phase: Phase; cancel: () => void; retry: () => void }) {

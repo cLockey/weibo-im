@@ -290,6 +290,54 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
     } finally { await browser.close(); }
   });
 
+  test(`${engine}: packaged chat shows a quoted thread with and without names`, async () => {
+    const browser = await browserType.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1040, height: 780 } });
+      const accountId = "uid:101";
+      const now = Math.floor(Date.now() / 1000);
+      const first = { id: "101", sender: "小舟", text: "这周读书会的主题定了吗？" };
+      const second = { id: "102", sender: "山月", text: "@小舟 聊聊唐诗吧，每人挑一位喜欢的诗人。", parent: first };
+      const third = { id: "103", sender: "南风", text: "你准备讲哪一位？", parent: second };
+      const latest = { id: "104", sender: "青禾", text: "李白", parent: third };
+      const messages = [first, second, third, latest].map(({ id, sender, text, parent }, index) => ({
+        id, sender_id: Number(id) + 500, sender_screen_name: sender, text, content: text, quote: parent,
+        time: now - (4 - index) * 60, isSelf: index === 1,
+      }));
+      const base = { ok: true, accountId, upstream: { status: "ok", fetchedAt: now } };
+      await page.route("**/api/weibo/contacts*", route => route.fulfill({ json: { ...base,
+        contacts: ["河湾读书会", "周末徒步群", "小舟"].map((name, i) => ({
+          user: { id: String(101 + i), type: i === 2 ? 1 : 2, name, screen_name: name },
+          message: i === 0 ? messages.at(-1) : { id: String(200 + i), text: i === 1 ? "南门见" : "明天聊！", time: now - i * 300 },
+          unread_count: 0,
+        })),
+      } }));
+      await page.route("**/api/weibo/messages*", route => route.fulfill({ json: {
+        ...base, conversationKey: "group:101", messages, hasMore: false, nextCursor: null,
+      } }));
+      await page.route("**/api/weibo/poll*", route => route.fulfill({ json: {
+        ...base, conversationKey: "group:101", newMessages: [],
+      } }));
+      await page.goto(origin);
+      await page.getByTestId("conversation-group-101").click();
+      const row = page.getByTestId("message-104");
+      await row.getByRole("button", { name: "展开 3 条引用" }).click();
+      const quotes = row.getByTitle("定位原消息");
+      await expect(quotes).toHaveText([/南风.*哪一位/, /山月.*唐诗/, /小舟.*主题/]);
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: `artifacts/desktop-quote-names-${engine.toLowerCase()}.png` });
+      await page.getByRole("button", { name: "开启隐私模式" }).click();
+      await expect(quotes).toHaveText([third.text, "@**** 聊聊唐诗吧，每人挑一位喜欢的诗人。", first.text]);
+      await expect(page.locator("body")).not.toContainText(/小舟|山月|南风|青禾|河湾读书会/);
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: `artifacts/desktop-quote-${engine.toLowerCase()}.png` });
+      await quotes.last().click();
+      await expect(page.getByTestId("message-101").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+      await page.getByRole("button", { name: "返回引用处" }).click();
+      await expect(row).toBeInViewport();
+    } finally { await browser.close(); }
+  });
+
   test(`${engine}: the packaged feed opens, fits the minimum window and returns to chat`, async () => {
     const browser = await browserType.launch();
     try {

@@ -979,12 +979,12 @@ export const MessagePane = React.memo(function MessagePane({
     setRenderWindowState({ conversationKey, endMessageId: null });
     setReveal({ scope, id, reason: "quote" });
   }, [scope, conversationKey]);
-  const quote = useQuoteLookup(async (reply, signal, upstream) => {
+  const quote = useQuoteLookup(async (reply, depth, signal, upstream) => {
     const origin = getMessageId(reply);
     const row = document.getElementById(messageDomId(origin));
     const container = streamContainerRef.current;
     const offset = row && container ? row.getBoundingClientRect().top - container.getBoundingClientRect().top : undefined;
-    const id = await locateQuote(reply, signal, upstream, page?.messages);
+    const id = await locateQuote(reply, depth, signal, upstream, page?.messages);
     if (!id || signal.aborted) return null;
     return await visit(id, { id: origin, offset }, signal) ? id : null;
   }, chooseQuote);
@@ -1510,9 +1510,9 @@ export const MessagePane = React.memo(function MessagePane({
                 onLike={onLike}
                 onOpenQuote={quote.open}
                 quoteFeedback={quote.feedback && getMessageId(quote.feedback.reply) === messageIdentifier
-                  ? <QuoteFeedback phase={quote.feedback.phase} cancel={quote.cancel} retry={() => quote.open(messageItem)} />
+                  ? <QuoteFeedback phase={quote.feedback.phase} cancel={quote.cancel} retry={quote.retry} />
                   : undefined}
-                knownMentionNames={(messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
+                knownMentionNames={messageItem.quote || (messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
                 message={messageItem}
                 presentation={presentation}
                 currentUser={currentUser}

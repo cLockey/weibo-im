@@ -144,6 +144,15 @@ export function storedMessage(account: string, key: string, id: string) {
   return row && toStoredRow(row);
 }
 
+/** One indexed lookup batch, also projecting any verified outgoing reply IDs. */
+export function storedMessagesById(account: string, key: string, ids: string[]) {
+  if (!ids.length) return [];
+  const query = getDatabase().prepare(`select ${SELECT_COLUMNS} from messages
+    where account_id=? and conversation_key=? and message_id in (select value from json_each(?))`);
+  query.setReadBigInts(true);
+  return (query.all(account, key, JSON.stringify(ids)) as unknown as RawMessageRecord[]).map(toStoredRow);
+}
+
 /** A contact-list observation can add a missing body or recall but never replace a full history record. */
 export function upsertMessageSnapshot(accountId: string, key: string, record: MessageUpsert, now: number): boolean {
   const prior = getDatabase().prepare(

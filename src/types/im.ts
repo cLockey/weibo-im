@@ -53,6 +53,10 @@ export interface MessageQuote {
   id?: string;
   sender: string;
   text: string;
+  /** The referenced message was itself a reply. */
+  parent?: MessageQuote;
+  /** Only the relationship was supplied, without a usable excerpt. */
+  placeholder?: true;
 }
 
 export interface OfflineAttachment {

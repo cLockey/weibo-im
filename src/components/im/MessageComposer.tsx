@@ -5,6 +5,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref, type DragEv
 import { flushSync } from "react-dom";
 import { ImagePlus, Paperclip, Send, X } from "lucide-react";
 import { quoteMessage } from "@/domain/im/message-quote";
+import { maskMessageMentions } from "@/domain/im/emoticon";
 import type { WeiboMessage, MessageQuote } from "@/types/im";
 import type { SendMessageRequest } from "@/client/im/transport";
 import { fetchPastedImage } from "@/client/im/image-actions";
@@ -155,6 +156,7 @@ export function MessageComposer({ ref, accountId, conversationKey: selected, onS
   }
 
   if (!selected) return null;
+  const quoteText = draft.quote && (privacy ? maskMessageMentions(draft.quote.text) : draft.quote.text);
   const maskedMention = privacy && draft.mention && draft.text.startsWith(draft.mention) ? draft.mention : "";
   const shortcut = enterMode === "send" ? "Enter 发送，Shift+Enter 换行" : "Enter 换行，⌘/Ctrl+Enter 发送";
   return (
@@ -174,8 +176,9 @@ export function MessageComposer({ ref, accountId, conversationKey: selected, onS
     >
       <div className="rounded-xl border border-input bg-background focus-within:border-ring/65 [[data-dragging=true]_&]:border-primary [[data-dragging=true]_&]:bg-accent">
         {draft.quote && <div className="mx-2 mt-2 flex items-center gap-2 rounded-md border-l-2 border-primary/60 bg-muted px-2 py-1 text-xs">
-          {privacy ? <span className="flex-1">引用回复</span> :
-            <span className="min-w-0 flex-1 truncate" title={draft.quote.text}>回复 {draft.quote.sender} · {draft.quote.text}</span>}
+          <span className="min-w-0 flex-1 truncate" title={quoteText}>
+            {!privacy && draft.quote.sender ? "回复 " + draft.quote.sender : "引用回复"} · {quoteText}
+          </span>
           {maskedMention && (
             <Button type="button" variant="outline" size="xs" aria-label="取消提及被引用的成员" disabled={draft.sending}
               onClick={() => edit(previous => ({ ...previous, text: withoutMention(previous), mention: undefined }))}>

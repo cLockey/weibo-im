@@ -15,6 +15,7 @@ import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
 import { HighlightedText, MessageSegments } from "./MessageSegments";
 import { MessageReactions } from "./MessageReactions";
+import { QuotePreview } from "./QuotePreview";
 import { WeiboAvatar } from "./WeiboAvatar";
 
 /**
@@ -116,7 +117,7 @@ export const MessageNotice = React.memo(function MessageNotice({
 interface MessageBubbleProps {
   onReply: (message: WeiboMessage) => void;
   onLike?: (id: string, selected: boolean) => Promise<void>;
-  onOpenQuote: (reply: WeiboMessage) => void;
+  onOpenQuote: (reply: WeiboMessage, depth: number) => void;
   quoteFeedback?: React.ReactNode;
   message: WeiboMessage;
   knownMentionNames?: readonly string[];
@@ -201,6 +202,8 @@ export const MessageBubble = React.memo(function MessageBubble({
       data-slot="message-bubble"
       className={cn(
         "min-w-0 rounded-2xl border px-3 py-1.5 text-sm leading-relaxed break-words shadow-2xs transition-colors duration-500",
+        message.quote && "max-w-full",
+        message.quote && (isSelf ? "self-end" : "self-start"),
         isSelf
           ? "rounded-tr-xs border-bubble-self-border bg-bubble-self text-foreground"
           : isMentioned
@@ -273,10 +276,8 @@ export const MessageBubble = React.memo(function MessageBubble({
           </TextActionMenu>}
           {recalled && <span className="shrink-0 text-2xs text-muted-foreground">已撤回</span>}
         </div>
-        {message.quote && <button type="button" title="定位原消息" onClick={() => onOpenQuote(message)}
-          className="mt-1 max-w-sm cursor-pointer rounded-md border-l-2 border-border bg-muted px-2 py-1 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground focus-visible:outline-ring">
-          <span className="line-clamp-2">{privacy ? "查看引用的消息" : <>{message.quote.sender && message.quote.sender + "："}{message.quote.text}</>}</span>
-        </button>}
+        {message.quote && <QuotePreview quote={message.quote} isSelf={isSelf} knownNames={knownMentionNames}
+          onLocate={depth => onOpenQuote(message, depth)} />}
         {quoteFeedback}
         {!!message.reactions?.length && <MessageReactions reactions={message.reactions}
           onLike={onLike && !recalled ? toggleLike : undefined} busy={busy} />}

@@ -1,10 +1,9 @@
 import { mergeMessages } from "@/domain/im/message";
 import type { ConversationKey } from "@/types/api";
-import { offlineAttachments } from "@/server/backup/history";
 import { adoptCookieNamespaces, findRangeContaining, listRanges, messageOrdFromId } from "@/server/store";
 import { selectNeighbors, storedMessage } from "@/server/store/messages";
 import type { ServerSession } from "@/server/weibo/session";
-import { fetchAndStorePage, visibleMessage } from "./read-through";
+import { fetchAndStorePage, visibleMessageWindow } from "./read-through";
 
 const SIDE = 24;
 
@@ -76,14 +75,7 @@ export async function readTimeline(session: ServerSession, key: ConversationKey,
     selectNeighbors(account, key, ord, range?.maxOrd ?? ord, "newer", SIDE);
   const rows = [...older, record, ...newer];
   const first = rows[0], last = rows[rows.length - 1];
-  const files = offlineAttachments(account, key, rows.map(row => row.messageId));
-  const messages = rows.flatMap(row => {
-    const message = visibleMessage(row, session.ownUserId);
-    if (!message) return [];
-    const attachments = files.get(row.messageId);
-    if (attachments) message.offlineAttachments = attachments;
-    return [message];
-  });
+  const messages = visibleMessageWindow(session, key, rows);
   return {
     messages: mergeMessages([], messages),
     older: !range?.reachedStart || first.ord > range.minOrd ? first.messageId : null,

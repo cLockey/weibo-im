@@ -21,7 +21,8 @@ import {
   sanitizeErrorMessage,
 } from "@/server/weibo/errors";
 import { buildConversationKey } from "@/server/weibo/validation";
-import { storedMessage } from "@/server/store/messages";
+import { storedMessage, storedMessagesById } from "@/server/store/messages";
+import { completeQuotePreviews } from "./quote-previews";
 import { rememberQuoteSource } from "@/server/store/migrations/quote-sources";
 import { rememberOutgoingQuote } from "@/server/store/outgoing-quotes";
 import { getDatabase } from "@/server/store/db";
@@ -231,14 +232,7 @@ export async function readQuoteRecord(session: ServerSession, key: ConversationK
   const window = range && ord < BigInt("9223372036854775807")
     ? selectMessageWindow(session.accountId, key, ord + BigInt(1), 20).filter(row => row.ord >= range.minOrd)
     : [target];
-  const files = offlineAttachments(session.accountId, key, window.map(row => row.messageId));
-  return window.flatMap(row => {
-    const message = visibleMessage(row, session.ownUserId);
-    if (!message) return [];
-    const attachments = files.get(row.messageId);
-    if (attachments) message.offlineAttachments = attachments;
-    return [message];
-  });
+  return visibleMessageWindow(session, key, window);
 }
 
 /** Search only backwards from this reply. The final upstream page may straddle
@@ -292,8 +286,10 @@ export function visibleMessage(row: StoredMessageRow, ownUserId?: string): Weibo
   let message = normalizeMessage(raw, ownUserId);
   if (row.summaryOnly) message.summaryOnly = true;
   const sourceId = referenceId(row.quoteSourceId);
-  if (sourceId && message.kind === "chat") {
-    message.quote = { sender: "", text: "原消息", ...message.quote, id: sourceId };
+  if (sourceId && sourceId !== row.messageId && message.kind === "chat") {
+    message.quote = message.quote && (!message.quote.id || message.quote.id === sourceId)
+      ? { ...message.quote, id: sourceId }
+      : { sender: "", text: "原消息", id: sourceId, placeholder: true };
   }
   // "This identity was once seen recalled" is a fact the store holds and the raw record may no
   // longer carry. It is extra recall evidence, but it never outranks a higher-priority kind:
@@ -325,6 +321,24 @@ export function visibleMessage(row: StoredMessageRow, ownUserId?: string): Weibo
     }
   }
   return message;
+}
+
+/** All conversation windows, including quote lookups and anchored history, render the same previews. */
+export function visibleMessageWindow(session: ServerSession, key: ConversationKey, rows: StoredMessageRow[]) {
+  const { accountId, ownUserId } = session;
+  const files = offlineAttachments(accountId, key, rows.map(row => row.messageId));
+  const messages = rows.flatMap(row => {
+    const message = visibleMessage(row, ownUserId);
+    if (!message) return [];
+    const attachments = files.get(row.messageId);
+    if (attachments) message.offlineAttachments = attachments;
+    return [message];
+  });
+  completeQuotePreviews(messages, ids => storedMessagesById(accountId, key, ids).flatMap(row => {
+    const source = visibleMessage(row, ownUserId);
+    return source?.id === row.messageId ? [source] : [];
+  }));
+  return messages;
 }
 
 interface PageOutcome {
@@ -726,17 +740,9 @@ export async function readMessages(
     hasMore = range ? !range.reachedStart : !reachedStartHint;
   }
 
-  const offline = offlineAttachments(session.accountId, conversationKey, window.map(row => row.messageId));
   return {
     conversationKey,
-    messages: window
-      .map(row => {
-        const message = visibleMessage(row, session.ownUserId);
-        const attachments = offline.get(row.messageId);
-        if (message && attachments) message.offlineAttachments = attachments;
-        return message;
-      })
-      .filter((message) => message !== null),
+    messages: visibleMessageWindow(session, conversationKey, window),
     hasMore,
     // The cursor comes from the raw window, so a page of hidden broadcasts still pages forward.
     nextCursor: windowMinId,
