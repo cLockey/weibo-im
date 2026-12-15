@@ -135,7 +135,7 @@ function toLinkCard(urlObject: WeiboUrlObject, body: string): LinkCard | null {
   const post = urlObject.status;
   const image = article?.image;
   const articleCover = cardImageUrl(image?.url);
-  const url = [article?.target_url, urlObject.info?.url_long, urlObject.url_ori]
+  const url = [article?.target_url, urlObject.info?.url_long, article?.url, urlObject.url_ori, urlObject.info?.url_short]
     .find(candidate => candidate && /^https?:\/\//i.test(candidate) && URL.canParse(candidate));
   if (!url) {
     return null;

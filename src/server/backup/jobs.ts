@@ -62,6 +62,7 @@ export function status(job: Job) {
       count: m.count,
       threads: m.conversations.length,
       coverage: m.coverage,
+      losses: m.losses,
     },
   };
 }
@@ -189,7 +190,11 @@ async function run(job: Job, fn: (op: Operation) => Promise<void>) {
     } else if (code === "ENOSPC") job.label = "磁盘空间不足，请释放空间后重试";
     else if (code === "EACCES" || code === "EPERM") job.label = "无法访问所需文件，请检查文件夹权限后重试";
     else if (systemError || e instanceof SyntaxError) job.label = "无法读取备份数据或写入文件";
-    else job.label = e instanceof Error ? e.message.slice(0, 240) : "备份操作失败";
+    else
+      job.label =
+        e instanceof Error && /^[\u3400-\u9fff，。、：0-9a-zA-Z ]+$/.test(e.message)
+          ? e.message.slice(0, 240)
+          : "请检查备份文件和可用磁盘空间后重试";
     // Only stable classifications reach desktop.log. Never log data, credentials, paths or exception text.
     if (!job.abort.signal.aborted)
       console.warn(
@@ -214,7 +219,13 @@ export async function startExport(account: string, password: string, fill: boole
     await mkdir(directory, { recursive: true });
     // The temporary file shares the destination volume, including redirected Windows Downloads.
     const part = path.join(directory, `.weibo-im-${job.id}.part`);
-    job.manifest = await exportArchive(part, requireAccount(account), password, fill, op);
+    await exportArchive(part, requireAccount(account), password, fill, op);
+    const check = openStaging(path.join(job.dir, "verify.sqlite"));
+    try {
+      job.manifest = await validateArchive(part, check, account, password, op);
+    } finally {
+      check.close();
+    }
     const filename = `weibo-im-${new Date().toISOString().slice(0, 10)}-${job.id.slice(0, 8)}.zip`;
     const target = path.join(directory, filename);
     op.check();
@@ -238,7 +249,9 @@ export async function startExport(account: string, password: string, fill: boole
       }
     }
     job.phase = "done";
-    job.label = "已保存到下载文件夹";
+    job.label = Object.values(job.manifest.losses ?? {}).some(Boolean)
+      ? "备份已保存，部分内容未能完整迁移"
+      : "已保存到下载文件夹";
   }).catch(() => {});
   return status(job);
 }
@@ -301,8 +314,7 @@ export function preview(job: Job, size: number, password: string) {
 }
 
 export async function commit(job: Job) {
-  if (job.phase !== "preview" || job.busy || !job.manifest || job.summary?.conflicts)
-    throw new Error("需要先完成预览并解决冲突");
+  if (job.phase !== "preview" || job.busy || !job.manifest || !job.summary) throw new Error("需要先完成预览");
   const manifest = job.manifest;
   job.phase = "committing";
   await run(job, async (op) => {

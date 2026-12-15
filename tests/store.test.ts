@@ -88,6 +88,7 @@ describe("store schema", () => {
     expect(names).toContain("agent_sessions");
     expect(names).toContain("downloaded_files");
     expect(names).toContain("schema_version");
+    expect(names).toEqual(expect.arrayContaining(["backup_omissions","backup_record_issues","backup_media_identity"]));
 
     // A second connection over the same schema must be a no-op, not a re-apply.
     expect(() => getDatabase()).not.toThrow();
@@ -111,7 +112,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(15);
+    expect(latestSchemaVersion()).toBe(16);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -235,7 +236,7 @@ describe("file backed database", () => {
     `);
     for (let attempt = 0; attempt < 2; attempt++) {
       resetStoreForTests();
-      expect(currentSchemaVersion()).toBe(15);
+      expect(currentSchemaVersion()).toBe(16);
       expect(getDownloadedFile("42", "url")).toEqual({
         messageId: "42", attachmentUrl: "url", filename: "legacy.txt", localPath: "legacy.txt",
         byteLength: 7, contentType: "text/plain", savedAt: 123, operationId: null, fileIdentity: null,
