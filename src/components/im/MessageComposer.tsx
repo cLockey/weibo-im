@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useImperativeHandle, useRef, useState, type Ref, type DragEvent, type FormEvent } from "react";
+import { useEffect, useId, useImperativeHandle, useRef, useState, type Ref, type DragEvent, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { ImagePlus, Paperclip, Send, X } from "lucide-react";
 import { quoteMessage } from "@/domain/im/message-quote";
@@ -10,10 +10,12 @@ import { fetchPastedImage } from "@/client/im/image-actions";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { IMAGE_ACCEPT, isSupportedImage, MAX_FILE_BYTES, MAX_IMAGE_BYTES, type UploadKind } from "@/domain/im/upload";
 import { ComposerAttachments, type ComposerAttachment } from "./ComposerAttachments";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ComposerEmotions } from "./ComposerEmotions";
+import { MessagePreviewText } from "./MessageInlineText";
 
 interface Draft {
   quote?: MessageQuote;
@@ -34,6 +36,38 @@ export interface ComposerActions { reply(message: WeiboMessage): void }
 
 const EMPTY_DRAFT: Draft = { text: "", attachments: [], sending: false };
 const ENTER_MODE_KEY = "weibo-im.composer.enter-mode";
+
+function DraftQuotePreview({ quote }: { quote: MessageQuote }) {
+  const descriptionId = useId();
+  const content = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <Tooltip open={open} onOpenChange={setOpen}>
+      <TooltipTrigger type="button" closeOnClick={false} onClick={() => setOpen(true)}
+        aria-label={`回复 ${quote.sender} · 查看引用全文`} aria-describedby={open ? descriptionId : undefined}
+        className="min-w-0 flex-1 truncate rounded-sm text-left focus-visible:outline-2 focus-visible:outline-ring"
+        onKeyDown={event => {
+          const element = content.current;
+          if (!open || !element || element.scrollHeight <= element.clientHeight) return;
+          // Keep focus on the trigger while the reader scrolls a long description.
+          const distances: Partial<Record<string, number>> = {
+            ArrowDown: 32, ArrowUp: -32, PageDown: element.clientHeight, PageUp: -element.clientHeight,
+          };
+          const distance = distances[event.key];
+          if (distance === undefined) return;
+          event.preventDefault();
+          element.scrollTop += distance;
+        }}>
+        回复 {quote.sender} · <MessagePreviewText text={quote.text} />
+      </TooltipTrigger>
+      <TooltipContent id={descriptionId} role="tooltip">
+        <span ref={content} className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words">
+          <MessagePreviewText text={quote.text} />
+        </span>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 function readEnterMode(): "send" | "newline" {
   try {
@@ -179,7 +213,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
     >
       <div className="rounded-xl border border-input bg-background focus-within:border-ring/65 [[data-dragging=true]_&]:border-primary [[data-dragging=true]_&]:bg-accent">
         {draft.quote && <div className="mx-2 mt-2 flex items-center gap-2 rounded-md border-l-2 border-primary/60 bg-muted px-2 py-1 text-xs">
-          <span className="min-w-0 flex-1 truncate" title={draft.quote.text}>回复 {draft.quote.sender} · {draft.quote.text}</span>
+          <DraftQuotePreview quote={draft.quote} />
           <Button type="button" variant="ghost" size="icon-xs" aria-label="取消引用" disabled={draft.sending}
             onClick={() => { edit(previous => ({ ...previous, quote: undefined, mention: undefined, text: withoutMention(previous) })); editor.current?.focus(); }}><X /></Button>
         </div>}

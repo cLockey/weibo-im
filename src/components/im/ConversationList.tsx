@@ -5,6 +5,7 @@ import { hidesBanner } from "@/domain/im/banner-filter";
 import React from "react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { MessageActionMenu, menuItemStyle } from "./MessageActionMenu";
+import { MessagePreviewText } from "./MessageInlineText";
 import { cva, type VariantProps } from "class-variance-authority";
 import {
   AlertCircle,
@@ -238,7 +239,8 @@ const ConversationRow = React.memo(function ConversationRow({
             <span className="truncate">
               {reason && `[${reason}] `}
               {previewSender && `${previewSender}：`}
-              {hidden ? (contact.message.summaryOnly ? "正在同步群消息…" : "已隐藏横幅") : getConversationPreview(contact.message) || "发来了一条消息"}
+              {hidden ? (contact.message.summaryOnly ? "正在同步群消息…" : "已隐藏横幅")
+                : <MessagePreviewText text={getConversationPreview(contact.message) || "发来了一条消息"} />}
             </span>
           </span>
 
