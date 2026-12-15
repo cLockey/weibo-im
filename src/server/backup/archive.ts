@@ -16,12 +16,36 @@ import {
   FORMAT,
   VERSION,
   manifestSchema,
+  emptyLosses,
+  recordSchema,
+  type Losses,
+  type MediaReason,
   pageSchema,
   type Manifest,
   type ChatRecord,
 } from "./protocol";
-import { listThreads, columns, readRecord, portableRecord } from "./snapshot";
-import { hash, mediaSegments, missingAttachment, readMedia } from "./media";
+import { listThreads, columns, readRecord, portableRecord, recoverBody, scanRows } from "./snapshot";
+import {
+  hash,
+  mediaSegments,
+  legacySegments,
+  mediaIdentity,
+  missingAttachment,
+  readMedia,
+  storedMedia,
+} from "./media";
+import { z } from "zod";
+import { isDeepStrictEqual } from "node:util";
+
+function countLosses(report: Losses, record: ChatRecord) {
+  for (const issue of new Set(record.issues)) report[issue]++;
+  for (const file of record.attachments) if (file.reason) report[file.reason]++;
+}
+
+type Omission = NonNullable<Manifest["omissions"]>[number];
+function omissionKey(reason: Omission["reason"], thread: string, id?: string) {
+  return hash(Buffer.from(JSON.stringify([reason, thread, id])));
+}
 
 export interface Operation {
   signal: AbortSignal;
@@ -59,7 +83,15 @@ export async function exportArchive(
   );
   try {
     db.exec("begin");
+    const losses = emptyLosses();
+    const omissions = new Map<string, Omission["reason"]>();
+    const previous = db.prepare("select key,reason from backup_omissions where account_id=?");
+    for (const row of scanRows(previous, session.accountId))
+      omissions.set(String(row.key), row.reason as Omission["reason"]);
+    const omit = (reason: Omission["reason"], key: string, id?: string) =>
+      omissions.set(omissionKey(reason, key, id), reason);
     const manifest: Manifest = {
+      losses,
       format: FORMAT,
       version: VERSION,
       account: session.accountId,
@@ -68,7 +100,7 @@ export async function exportArchive(
       count: 0,
       coverage: { original: 0, thumbnail: 0, missing: 0 },
       entries: [],
-      conversations: listThreads(db, session.accountId),
+      conversations: listThreads(db, session.accountId, omit),
     };
     const resources = new Map<string, string>();
     let total = 0;
@@ -85,8 +117,11 @@ export async function exportArchive(
     let firstTime: number | null = null,
       lastTime: number | null = null;
     const rows = db.prepare(
-      `select ${columns} from messages where account_id=? and conversation_key=? order by message_ord`,
+      `select ${columns}, i.core lost_core, i.preview lost_preview from messages
+       left join backup_record_issues i using(account_id, conversation_key, message_id)
+       where account_id=? and conversation_key=? order by message_ord`,
     );
+    rows.setReadBigInts(true);
     for (const thread of manifest.conversations) {
       let batch: ChatRecord[] = [];
       let pageBytes = 0;
@@ -105,16 +140,46 @@ export async function exportArchive(
         pageBytes = 0;
         op.progress(`已打包 ${manifest.count} 条消息`);
       }
-      for (const row of rows.iterate(session.accountId, thread.key)) {
+      for (const row of scanRows(rows, session.accountId, thread.key)) {
         op.check();
         const message = readRecord(row);
+        if (!message) {
+          omit("skipped", thread.key, String(row.message_id));
+          continue;
+        }
+        const portable = portableRecord(message);
+        const segments = mediaSegments(message);
+        const publicSegments = mediaSegments(portable);
+        if (publicSegments.length !== segments.length) {
+          message.issues = [...new Set([...(message.issues ?? []), "core" as const])];
+          segments.splice(0, segments.length, ...publicSegments);
+        }
+        if (segments.length > 1024) {
+          segments.length = 1024;
+          message.issues = [...new Set([...(message.issues ?? []), "core" as const])];
+        }
+        // Reserve the maximum metadata cost before writing any unreferenced resource.
+        if (Buffer.byteLength(JSON.stringify(portable)) + segments.length * 3072 > limits.json - 512) {
+          omit("skipped", thread.key, message.id);
+          continue;
+        }
         firstTime = Math.min(firstTime ?? message.time, message.time);
         lastTime = Math.max(lastTime ?? message.time, message.time);
-        const segments = mediaSegments(message);
+        const files = segments.length ? storedMedia(db, session.accountId, thread.key, message) : new Map();
         for (const [slot, segment] of segments.entries()) {
-          const file = await readMedia(db, session, thread.key, message, slot, segment, fill);
+          const problem: { reason?: MediaReason } = {};
+          let file = await readMedia(db, session, thread.key, message, slot, segment, fill, problem, files);
           op.check();
+          if (!file && (fill || problem.reason === "unreadable")) {
+            file = await readMedia(db, session, thread.key, message, slot, segment, fill, problem, files);
+            op.check();
+          }
+          if (file && (!file.bytes.length || file.bytes.length > limits.resource)) {
+            problem.reason = file.bytes.length ? "oversize" : "unreadable";
+            file = undefined;
+          }
           const att = missingAttachment(slot);
+          att.identity = mediaIdentity(thread.key, message.id, publicSegments[slot]);
           if (file) {
             const digest = hash(file.bytes);
             let name = resources.get(digest);
@@ -123,20 +188,33 @@ export async function exportArchive(
               await add(name, file.bytes, digest, 0);
               resources.set(digest, name);
             }
-            Object.assign(att, { path: name, quality: file.quality, mime: file.mime, name: file.name });
-          }
+            Object.assign(att, {
+              path: name,
+              quality: file.quality,
+              mime: file.mime.slice(0, 128),
+              name: file.name.split(/[\\/]/).pop()!.slice(0, 255),
+            });
+            if (file.quality === "thumbnail") att.reason = "thumbnail";
+          } else
+            att.reason =
+              problem.reason === "oversize" ? "oversize" : fill ? "unavailable" : problem.reason || "offline";
           message.attachments.push(att);
           manifest.coverage[att.quality]++;
         }
-        const size = Buffer.byteLength(JSON.stringify(message)) + 1;
+        countLosses(losses, message);
+        portable.attachments = message.attachments;
+        portable.issues = message.issues;
+        const size = Buffer.byteLength(JSON.stringify(portable)) + 1;
         if (batch.length >= limits.messagesPerPage || pageBytes + size > limits.json - 512) await flush();
-        batch.push(portableRecord(message));
+        batch.push(portable);
         pageBytes += size;
         manifest.count++;
       }
       await flush();
     }
     manifest.period = { first: firstTime, last: lastTime };
+    manifest.omissions = Array.from(omissions, ([key, reason]) => ({ key, reason }));
+    for (const reason of omissions.values()) losses[reason]++;
     const data = Buffer.from(JSON.stringify(manifestSchema.parse(manifest)));
     if (data.length > limits.json || total + data.length > limits.archive) invalid("备份清单超过大小限制");
     op.check();
@@ -150,9 +228,39 @@ export async function exportArchive(
   }
 }
 
+const rawPage = pageSchema.extend({
+  messages: z.array(z.record(z.string(), z.unknown())).max(limits.messagesPerPage),
+});
+
+function legacyRecord(row: Record<string, unknown>) {
+  const issues = new Set<"preview" | "core">();
+  const key = String(row.id);
+  const message = recoverBody(row.message, key, issues);
+  const original = row.original == null ? null : recoverBody(row.original, key, issues);
+  if (!message && !original && !row.text && !row.image && !row.recalled) return null;
+  let time = row.time;
+  if (!Number.isSafeInteger(time) || Number(time) < 0) {
+    const fallback = [time, message?.time, original?.time].find(
+      (t) => /^\d+$/.test(String(t)) && Number.isSafeInteger(Number(t)),
+    );
+    if (fallback == null) return null;
+    time = Number(fallback);
+    if (String(time) !== row.time) issues.add("core");
+  }
+  const parsed = recordSchema.safeParse({
+    ...row,
+    time,
+    message: message ?? { id: key },
+    original,
+    issues: issues.size ? [...issues] : undefined,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
 export function openStaging(filename: string) {
   const db = new DatabaseSync(filename);
   db.exec(`create table records (thread text, id text, doc text not null, primary key(thread,id));
+    create table conflicts (thread text, id text, reason text, primary key(thread,id));
     create table blobs (path text primary key, digest text not null, bytes blob not null);`);
   return db;
 }
@@ -249,11 +357,22 @@ export async function validateArchive(
     for (const entry of entries.values())
       if (entry.encrypted !== header.encrypted) invalid("备份存在混合加密条目");
     if (header.encrypted && !password) invalid("此备份需要密码");
-    const raw = JSON.parse((await extract(header, password, op)).toString("utf8"));
+    const raw = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(await extract(header, password, op)),
+    );
     if (raw?.format !== FORMAT) invalid("不是微博聊天备份");
-    if (raw.version !== VERSION)
-      invalid(`不支持备份协议 ${String(raw.version).slice(0, 20)}，当前支持 v1，请升级客户端`);
+    if (raw.version !== VERSION && raw.version !== 1)
+      invalid("不支持此备份协议，当前支持 v1 和 v2，请升级客户端");
     const manifest = manifestSchema.parse(raw);
+    const losses = emptyLosses();
+    const omitted = new Set<string>();
+    if (manifest.version === VERSION && (!manifest.losses || !manifest.omissions))
+      invalid("缺少备份异常摘要");
+    for (const item of manifest.omissions ?? []) {
+      if (omitted.has(item.key)) invalid("重复的异常记录");
+      omitted.add(item.key);
+      losses[item.reason]++;
+    }
     if (manifest.account !== account) invalid("备份账号与当前账号不一致");
     const descriptions = new Map(manifest.entries.map((entry) => [entry.path, entry]));
     if (descriptions.size !== manifest.entries.length || descriptions.size + 1 !== entries.size)
@@ -278,27 +397,72 @@ export async function validateArchive(
     db.exec("begin");
     const insert = db.prepare("insert into records values(?,?,?)");
     let count = 0;
+    let unknownTime = false;
     for (const thread of manifest.conversations) {
       if (threads.has(thread.key)) invalid("重复的会话");
       threads.add(thread.key);
       for (const name of thread.pages) {
-        const page = pageSchema.parse(JSON.parse((await checked(name)).toString("utf8")));
+        const page = rawPage.parse(
+          JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await checked(name))),
+        );
         if (page.account !== account || page.conversation !== thread.key) invalid("消息的账号或会话不匹配");
-        for (const msg of page.messages) {
-          firstTime = Math.min(firstTime ?? msg.time, msg.time);
-          lastTime = Math.max(lastTime ?? msg.time, msg.time);
+        for (const rawRecord of page.messages) {
+          count++;
+          const msg = manifest.version === 1 ? legacyRecord(rawRecord) : recordSchema.parse(rawRecord);
+          if (!msg) {
+            if (!Array.isArray(rawRecord.attachments) || rawRecord.attachments.length)
+              invalid("无法确认旧附件归属");
+            const key = omissionKey("skipped", thread.key, String(rawRecord.id ?? count));
+            if (omitted.has(key)) invalid("重复的消息");
+            omitted.add(key);
+            (manifest.omissions ??= []).push({ key, reason: "skipped" });
+            losses.skipped++;
+          }
+          const time = msg?.time ?? rawRecord.time;
+          if (typeof time !== "number" || !Number.isSafeInteger(time) || time < 0) {
+            unknownTime = true;
+            continue;
+          }
+          firstTime = Math.min(firstTime ?? time, time);
+          lastTime = Math.max(lastTime ?? time, time);
+          if (!msg) continue;
           const segments = mediaSegments(msg);
+          const legacy = manifest.version === 1 ? legacySegments(msg) : null;
+          const expected = legacy ?? segments;
           if (
-            msg.attachments.length !== segments.length ||
-            msg.attachments.some((a) => a.slot >= segments.length)
+            msg.attachments.length !== Math.min(1024, expected.length) ||
+            msg.attachments.some((a) => a.slot >= Math.min(1024, expected.length))
           )
             invalid("消息附件清单不一致");
+          const claimed = new Set<number>();
           for (const att of msg.attachments) {
             if (att.path) usedResources.add(att.path);
             coverage[att.quality]++;
+            const identity = mediaIdentity(thread.key, msg.id, expected[att.slot]);
+            if (legacy) {
+              const slot = segments.findIndex(
+                (s, i) => !claimed.has(i) && mediaIdentity(thread.key, msg.id, s) === identity,
+              );
+              if (slot < 0 && att.path) invalid("无法确认旧附件归属");
+              att.slot = slot;
+              claimed.add(slot);
+              att.identity = identity;
+              att.reason =
+                att.quality === "original"
+                  ? undefined
+                  : att.quality === "thumbnail"
+                    ? "thumbnail"
+                    : "offline";
+            } else if (
+              att.identity !== identity ||
+              (att.quality === "original") !== !att.reason ||
+              (att.quality === "thumbnail") !== (att.reason === "thumbnail")
+            )
+              invalid("附件归属或缺失原因不一致");
           }
+          if (legacy) msg.attachments = msg.attachments.filter((a) => a.slot >= 0);
+          countLosses(losses, msg);
           insert.run(thread.key, msg.id, JSON.stringify(portableRecord(msg)));
-          count++;
         }
         op.progress(`已校验 ${count} 条消息`);
       }
@@ -307,8 +471,15 @@ export async function validateArchive(
       const data = await checked(resource);
       db.prepare("insert into blobs values(?,?,?)").run(resource, descriptions.get(resource)!.sha256, data);
     }
-    if (manifest.period && (manifest.period.first !== firstTime || manifest.period.last !== lastTime))
+    if (
+      manifest.period &&
+      (unknownTime
+        ? (firstTime !== null && (manifest.period.first === null || manifest.period.first > firstTime)) ||
+          (lastTime !== null && (manifest.period.last === null || manifest.period.last < lastTime))
+        : manifest.period.first !== firstTime || manifest.period.last !== lastTime)
+    )
       invalid("消息时间范围与清单不符");
+    if (unknownTime) manifest.period = { first: firstTime, last: lastTime };
     if (
       seen.size !== descriptions.size ||
       count !== manifest.count ||
@@ -317,6 +488,11 @@ export async function validateArchive(
       )
     )
       invalid("清单统计或引用不一致");
+    if (manifest.version === VERSION && !isDeepStrictEqual(manifest.losses, losses))
+      invalid("异常摘要与记录不一致");
+    manifest.losses = losses;
+    if (manifest.version === 1)
+      manifest.count = Number(db.prepare("select count(*) n from records").get()!.n);
     db.exec("commit");
     return manifest;
   } catch (error) {

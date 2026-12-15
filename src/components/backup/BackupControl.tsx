@@ -130,6 +130,7 @@ export function BackupControl({ account }: { account: string }) {
     }
   }
   const backup = job?.backup;
+  const losses = backup?.losses;
   const failure = requestError || (job?.phase === "error" ? job.label : "");
   return (
     <section className="space-y-2 rounded-xl border bg-background p-3.5">
@@ -153,7 +154,7 @@ export function BackupControl({ account }: { account: string }) {
             if (!open) close();
           }}
         >
-          <DialogContent>
+          <DialogContent className="max-h-[85vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{mode === "export" ? "导出聊天备份" : "导入聊天备份"}</DialogTitle>
               <DialogDescription>
@@ -249,6 +250,27 @@ export function BackupControl({ account }: { account: string }) {
                     原件 {backup.coverage.original} · 仅缩略图 {backup.coverage.thumbnail} · 缺失{" "}
                     {backup.coverage.missing}
                   </p>
+                  {losses && Object.values(losses).some(Boolean) && (
+                    <div className="space-y-1 rounded border p-2" role="status">
+                      <p>
+                        跳过 {losses.threads} 个会话、{losses.skipped} 条消息 · 会话资料不全 {losses.metadata}{" "}
+                        个
+                      </p>
+                      <p>
+                        核心信息不全 {losses.core} 条 · 预览降级 {losses.preview} 条
+                      </p>
+                      <p>
+                        未下载 {losses.offline} · 补齐失败 {losses.unavailable} · 无法读取 {losses.unreadable}{" "}
+                        · 超限 {losses.oversize}
+                      </p>
+                      {!!(losses.offline || losses.unavailable || losses.unreadable || losses.thumbnail) && (
+                        <p>可在原电脑检查文件权限和网络，选择「在线补齐缺失媒体」重新导出。</p>
+                      )}
+                      {!!(losses.skipped || losses.threads || losses.core || losses.oversize) && (
+                        <p>请保留原电脑上的记录和超限文件，核对后再换机。</p>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
               {job?.summary && (
@@ -260,12 +282,13 @@ export function BackupControl({ account }: { account: string }) {
                   {job.summary.examples.map((ex) => (
                     <p key={ex}>{ex}</p>
                   ))}
+                  {!!job.summary.conflicts && <p>冲突消息保留本机内容，仅合并其余消息。</p>}
                 </>
               )}
             </div>
             {job?.phase === "preview" && (
-              <Button disabled={!!job.summary?.conflicts || pending} onClick={() => void apply()}>
-                确认合并
+              <Button disabled={pending} onClick={() => void apply()}>
+                {job.summary?.conflicts ? "跳过冲突并合并" : "确认合并"}
               </Button>
             )}
             <Button variant="outline" disabled={job?.phase === "committing"} onClick={close}>

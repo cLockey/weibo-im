@@ -2,11 +2,11 @@ import type { DatabaseSync } from "node:sqlite";
 import { getDatabase, runInTransaction } from "@/server/store/db";
 import { matchesQuoteSender } from "@/server/weibo/normalize";
 import { mergeRange } from "@/server/store/ranges";
-import { columns, portableAddress, readRecord, recordQuote } from "./snapshot";
+import { columns, portableAddress, readRecord, recordQuote, scanRows } from "./snapshot";
 import { isDeepStrictEqual } from "node:util";
 import type { ChatRecord, Manifest } from "./protocol";
 import type { Operation } from "./archive";
-import { mediaSegments } from "./media";
+import { mediaSegments, storedMedia } from "./media";
 
 export interface MergeSummary {
   added: number;
@@ -104,13 +104,41 @@ function disagreement(a: ChatRecord, b: ChatRecord) {
   const left = evidence(a),
     right = evidence(b);
   if (left.quote && right.quote && left.quote !== right.quote) return "引用目标不同";
-  if (sender(a) && sender(b) && sender(a) !== sender(b) && a.recalled === b.recalled) return "发送者不同";
-  if (!a.summaryOnly && !b.summaryOnly) {
-    if (left.text && right.text && left.text !== right.text) return "保存的原文不同";
-    const before = mediaSegments(a),
-      after = mediaSegments(b);
-    if (before.some((segment, i) => after[i] && !sameAttachment(segment, after[i]))) return "附件标识不同";
+  if (
+    sender(a) &&
+    sender(b) &&
+    sender(a) !== sender(b) &&
+    (a.recalled === b.recalled || (a.recalled ? a.original : b.original))
+  )
+    return "发送者不同";
+  const links = (r: ChatRecord) => (r.original ?? r.message).url_objects ?? [];
+  const other = links(b);
+  for (const [index, card] of links(a).entries()) {
+    const next = other[index];
+    if (!next) continue;
+    const addresses = (item: typeof card) =>
+      [
+        item.url_ori,
+        item.info?.url_short,
+        item.info?.url_long,
+        item.object?.object?.target_url,
+        item.object?.object?.url,
+      ].map((url) => url && portableAddress(url));
+    const leftUrls = addresses(card),
+      rightUrls = addresses(next);
+    if (
+      leftUrls.some((url, i) => url && rightUrls[i] && url !== rightUrls[i]) ||
+      (!leftUrls.some((url) => url && rightUrls.includes(url)) && !isDeepStrictEqual(card, next))
+    )
+      return "链接标识或目标不同";
   }
+  if (!a.summaryOnly && !b.summaryOnly) {
+    if (a.recalled === b.recalled && a.time !== b.time) return "消息时间不同";
+    if (left.text && right.text && left.text !== right.text) return "保存的原文不同";
+  }
+  const before = mediaSegments(a),
+    after = mediaSegments(b);
+  if (before.some((segment, i) => after[i] && !sameAttachment(segment, after[i]))) return "附件标识不同";
   return null;
 }
 
@@ -139,23 +167,34 @@ export function mergeArchive(
     on conflict(account_id,conversation_key,message_id) do update set verified=1
     where source_id=excluded.source_id and sender_id=excluded.sender_id`);
   const ownId = account.slice("uid:".length);
-  const getAttachment = db.prepare(
-    "select digest,quality from backup_attachments where account_id=? and conversation_key=? and message_id=? and slot=?",
-  );
   const putAttachment = db.prepare(
     "insert or replace into backup_attachments(account_id,conversation_key,message_id,slot,quality,digest,mime,name) values(?,?,?,?,?,?,?,?)",
   );
   const existsBlob = db.prepare("select 1 from backup_blobs where account_id=? and digest=?");
   const putBlob = db.prepare("insert into backup_blobs(account_id,digest,bytes) values(?,?,?)");
   const digests = new Map(manifest.entries.map((entry) => [entry.path, entry.sha256]));
+  if (!write) stage.exec("delete from conflicts");
+  const known = stage.prepare("select reason from conflicts where thread=? and id=?");
+  const remember = !write && stage.prepare("insert into conflicts values(?,?,?)");
+  const saveIssue = db.prepare(`insert into backup_record_issues values(?,?,?,?,?)
+    on conflict(account_id,conversation_key,message_id) do update set
+    core=max(core,excluded.core),preview=max(preview,excluded.preview)`);
+  const saveOwner = db.prepare("insert or replace into backup_media_identity values(?,?,?,?,?,?)");
   return runInTransaction(() => {
     const result: MergeSummary = { added: 0, updated: 0, unchanged: 0, conflicts: 0, examples: [] };
-    for (const row of stage.prepare("select thread,doc from records").iterate()) {
+    for (const row of scanRows(stage.prepare("select thread,doc from records"))) {
       const key = String(row.thread);
       const incoming: ChatRecord = JSON.parse(String(row.doc));
+      const skipped = write && known.get(key, incoming.id);
+      if (skipped) {
+        result.conflicts++;
+        if (!result.examples.includes(String(skipped.reason))) result.examples.push(String(skipped.reason));
+        continue;
+      }
       const old = find.get(account, key, incoming.id);
       const prior = old && readRecord(old);
       let conflict = prior && disagreement(prior, incoming);
+      if (old && (!prior || prior.issues?.includes("core"))) conflict = "本机旧记录无法完整核实";
       const quote = (prior && recordQuote(prior)) ?? recordQuote(incoming);
       // Retain the provenance of verified receipts across v1 export/import. A protocol target
       // in either archive or local history takes priority, even if the receipt disagrees.
@@ -164,40 +203,62 @@ export function mergeArchive(
       if (incomingReceipt) {
         const observed = findReceipt.get(account, key, incoming.id);
         if (observed && observed.source_id !== incomingReceipt) conflict = "发送回执中的引用目标不同";
-        if (matchesQuoteSender(incoming.message, ownId) === false ||
-            (prior && matchesQuoteSender(prior.message, ownId) === false)) conflict = "回执与消息发送者不同";
+        if (
+          matchesQuoteSender(incoming.message, ownId) === false ||
+          (prior && matchesQuoteSender(prior.message, ownId) === false)
+        )
+          conflict = "回执与消息发送者不同";
         changedReceipt = !observed?.verified;
       }
-      let changedMedia = false;
+      const occupied = new Set<number>();
+      const savedFiles =
+        prior && incoming.attachments.length ? storedMedia(db, account, key, prior, occupied) : undefined;
+      const changes = [];
+      const owners = [];
+      let next = 0;
       for (const media of incoming.attachments) {
-        if (!media.path) continue;
-        const digest = digests.get(media.path)!;
-        const saved = getAttachment.get(account, key, incoming.id, media.slot);
+        const saved = savedFiles?.get(media.slot);
+        const digest = media.path && digests.get(media.path);
         if (saved?.quality === media.quality && saved.digest !== digest) conflict = "同一附件内容不同";
-        if (saved?.quality === "original" || (saved?.digest === digest && saved?.quality === media.quality))
+        if (
+          saved?.quality === "original" ||
+          (saved?.digest && (!media.path || (saved.digest === digest && saved.quality === media.quality)))
+        )
           continue;
-        changedMedia = true;
-        if (!write || conflict) continue;
-        if (!existsBlob.get(account, digest)) {
-          const blob = stage.prepare("select bytes from blobs where path=?").get(media.path)!;
-          putBlob.run(account, digest, blob.bytes);
+        let slot = saved ? Number(saved.slot) : media.slot;
+        if (!saved && occupied.has(slot)) {
+          while (occupied.has(next)) next++;
+          slot = next;
         }
-        putAttachment.run(
-          account,
-          key,
-          incoming.id,
-          media.slot,
-          media.quality,
-          digest,
-          media.mime,
-          media.name,
-        );
+        occupied.add(slot);
+        if (media.identity) owners.push({ slot, identity: media.identity, reason: media.reason });
+        if (media.path && digest) changes.push({ media, digest, path: media.path, slot });
       }
       if (conflict) {
         result.conflicts++;
-        if (result.examples.length < 5) result.examples.push(`${key} / ${incoming.id}：${conflict}`);
-        if (write) throw new Error("目标数据出现冲突，请重新预览。此次导入已回滚。");
+        if (!result.examples.includes(conflict)) result.examples.push(conflict);
+        if (write) throw new Error("目标数据出现新冲突，请重新预览。此次导入已回滚。");
+        if (remember) remember.run(key, incoming.id, conflict);
         continue;
+      }
+      if (write && incoming.issues?.length)
+        saveIssue.run(
+          account,
+          key,
+          incoming.id,
+          Number(incoming.issues.includes("core")),
+          Number(incoming.issues.includes("preview")),
+        );
+      if (write) {
+        for (const owner of owners)
+          saveOwner.run(account, key, incoming.id, owner.slot, owner.identity, owner.reason ?? null);
+        for (const { media, digest, path, slot } of changes) {
+          if (!existsBlob.get(account, digest)) {
+            const blob = stage.prepare("select bytes from blobs where path=?").get(path)!;
+            putBlob.run(account, digest, blob.bytes);
+          }
+          putAttachment.run(account, key, incoming.id, slot, media.quality, digest, media.mime, media.name);
+        }
       }
       const useIncoming =
         !prior ||
@@ -240,7 +301,7 @@ export function mergeArchive(
         Number(current.recalled) !== old.is_recalled ||
         Number(current.summaryOnly) !== old.summary_only;
       if (!old) result.added++;
-      else if (changed || changedMedia || changedReceipt) result.updated++;
+      else if (changed || changes.length || changedReceipt) result.updated++;
       else result.unchanged++;
       if (write && changed)
         put.run(
@@ -263,6 +324,8 @@ export function mergeArchive(
         restoreReceipt.run(account, key, incoming.id, incomingReceipt, ownId);
     }
     if (write) {
+      const omit = db.prepare("insert or ignore into backup_omissions values(?,?,?)");
+      for (const item of manifest.omissions ?? []) omit.run(account, item.key, item.reason);
       for (const thread of manifest.conversations) {
         db.prepare("insert or ignore into backup_conversations values(?,?,?)").run(
           account,

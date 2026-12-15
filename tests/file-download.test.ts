@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "node:zlib";
@@ -16,7 +18,8 @@ import {
 import { MAX_FILE_BYTES, safeFilename } from "@/server/file-download/service";
 import { decodeAttachment } from "@/server/file-download/raw-response";
 import { validateFileRedirectUrl, validateFileUrl } from "@/server/file-download/validator";
-import { getDownloadedFile, resetStoreForTests } from "@/server/store";
+import { fileIdentity } from "@/server/file-download/file-identity";
+import * as store from "@/server/store";
 
 const { requestMock } = vi.hoisted(() => ({ requestMock: vi.fn() }));
 vi.mock("@/server/file-download/raw-response", async (importOriginal) => ({
@@ -29,6 +32,11 @@ vi.mock("@/server/file-download/raw-response", async (importOriginal) => ({
     });
   },
 }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 const attachment = "https://upload.api.weibo.com/2/mss/msget?fid=known_file_42&source=209678993";
 const temporaryDirectories: string[] = [];
@@ -67,7 +75,7 @@ function saveRequest({
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  resetStoreForTests();
+  store.resetStoreForTests();
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -177,12 +185,12 @@ describe("file attachment download boundary", () => {
     expect(failed.status).toBe(502);
     expect((await failed.json()).error.code).toBe("PROTOCOL_ERROR");
     expect(readdirSync(directory)).toEqual([]);
-    expect(getDownloadedFile("9201", attachment)).toBeNull();
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
 
     const retry = await saveRoute(saveRequest());
     expect(await retry.json()).toMatchObject({ download: { status: "saved" }, file: { byteLength: size } });
     expect(readFileSync(path.join(directory, filename)).equals(original)).toBe(true);
-    expect(getDownloadedFile("9201", attachment)?.byteLength).toBe(size);
+    expect(store.getDownloadedFile("9201", attachment)?.byteLength).toBe(size);
     expect(requestMock).toHaveBeenCalledTimes(3);
     for (const [, init] of requestMock.mock.calls) expect(new Headers(init.headers).has("range")).toBe(false);
   });
@@ -205,7 +213,7 @@ describe("file attachment download boundary", () => {
     const result = await saveRoute(saveRequest());
     expect(result.status).toBe(502);
     expect(readdirSync(directory)).toEqual([]);
-    expect(getDownloadedFile("9201", attachment)).toBeNull();
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
   });
 
   const original = Buffer.alloc(65536, "fixture");
@@ -233,7 +241,7 @@ describe("file attachment download boundary", () => {
     requestMock.mockResolvedValueOnce(encoded(body)).mockResolvedValueOnce(encoded(gzip));
     expect((await saveRoute(saveRequest())).status).toBe(502);
     expect(readdirSync(directory)).toEqual([]);
-    expect(getDownloadedFile("9201", attachment)).toBeNull();
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
     const retry = await saveRoute(saveRequest());
     const { file } = await retry.json();
     expect(file.byteLength).toBe(original.length);
@@ -265,7 +273,7 @@ describe("file attachment download boundary", () => {
     requestMock.mockResolvedValue(new Response(stream));
     expect((await saveRoute(saveRequest())).status).toBe(502);
     expect(readdirSync(directory)).toEqual([]);
-    expect(getDownloadedFile("9201", attachment)).toBeNull();
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
   });
 
   it("coalesces duplicate clicks for one attachment before writing a second file", async () => {
@@ -298,11 +306,206 @@ describe("file attachment download boundary", () => {
     expect(await responses[0].json()).toEqual(await responses[1].json());
   });
 
+  it.each([
+    ["record", "txt", "alternate", "FILE_RECORD_ERROR"],
+    ["record", "mp4", "other video", "FILE_RECORD_ERROR"],
+    ["swap", "txt", "alternate", "FILE_RECORD_ERROR"],
+    ["commit", "txt", "alternate", "FILE_RECORD_ERROR"],
+    ["commit", "mp4", "other video", "FILE_RECORD_ERROR"],
+    ["locked rollback", "txt", "alternate", "FILE_RECORD_ERROR"],
+    ["locked rollback", "mp4", "other video", "FILE_RECORD_ERROR"],
+    ["publish", "txt", "alternate", "FILE_RECORD_ERROR"],
+    ["publish", "mp4", "other video", "FILE_RECORD_ERROR"],
+    ["locked publish", "txt", "alternate", "FILE_RECORD_ERROR"],
+    ["locked publish", "mp4", "other video", "FILE_RECORD_ERROR"],
+    ["write", "mp4", "other video", "FILE_SAVE_ERROR"],
+    ["short", "txt", null, "FILE_SAVE_ERROR"],
+    ["sync", "txt", "alternate", "FILE_SAVE_ERROR"],
+    ["close", "txt", "alternate", "FILE_SAVE_ERROR"],
+  ])("protects local files during %s for %s and retries separately", async (fault, ext, replacement, code) => {
+    vi.stubEnv("WEIBO_COOKIE", "SUB=fixture");
+    const directory = temporaryDownloadDirectory();
+    const target = path.join(directory, `sample.${ext}`);
+    const held = path.join(directory, "held");
+    const replace = () => {
+      if (replacement === null) throw new Error("Unexpected replacement");
+      renameSync(target, held);
+      writeFileSync(target, replacement, { flag: "wx" });
+    };
+    const source = "original!";
+    requestMock.mockImplementation(async () => new Response(source, {
+      headers: {
+        "content-type": ext === "mp4" ? "video/mp4" : "text/plain",
+        "content-disposition": `attachment; filename=sample.${ext}`,
+      },
+    }));
+
+    let blocker: DatabaseSync | undefined;
+    if (fault.startsWith("locked")) {
+      const database = path.join(directory, "records.sqlite");
+      vi.stubEnv("WEIBO_IM_DB", database);
+      store.resetStoreForTests();
+      store.getDatabase().exec("pragma busy_timeout = 0");
+      blocker = new DatabaseSync(database);
+    }
+    if (fault === "commit" || fault === "publish" || blocker) {
+      let commits = fault.endsWith("publish") ? 2 : 1;
+      const db = store.getDatabase();
+      const exec = db.exec.bind(db);
+      const spy = vi.spyOn(db, "exec").mockImplementation((sql) => {
+        if (sql.toLowerCase() === "commit" && --commits === 0) {
+          spy.mockRestore();
+          replace();
+          exec(sql);
+          blocker?.exec("begin immediate");
+          return;
+        }
+        exec(sql);
+      });
+    } else if (fault === "record" || fault === "swap") {
+      const stage = store.stageDownload;
+      vi.spyOn(store, "stageDownload").mockImplementationOnce((record) => {
+        stage(record);
+        replace();
+        if (fault === "record") throw new Error("Registration failed");
+      });
+    } else {
+      const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      vi.mocked(open).mockImplementationOnce(async (...args) => {
+        const handle = await fs.open(...args);
+        const close = handle.close.bind(handle);
+        const fail = async () => {
+          if (fault === "write") await handle.write("part");
+          if (fault === "close") await close();
+          replace();
+          throw new Error(`Synthetic ${fault} failure`);
+        };
+        if (fault === "write") handle.writeFile = fail;
+        if (fault === "short") handle.writeFile = async () => { await handle.write("part"); };
+        if (fault === "sync") handle.sync = fail;
+        if (fault === "close") handle.close = fail;
+        return handle;
+      });
+    }
+
+    const failed = await Promise.all([saveRoute(saveRequest()), saveRoute(saveRequest())])
+      .finally(() => blocker?.close());
+    for (const response of failed) {
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code } });
+    }
+    expect(requestMock).toHaveBeenCalledTimes(1);
+    if (replacement !== null) {
+      expect(readFileSync(held, "utf8")).toBe(fault === "write" ? "part" : source);
+    }
+    expect(readFileSync(target, "utf8")).toBe(replacement ?? "part");
+    const statusUrl = "http://localhost/api/file?statusOnly=1&messageId=9201&url=" + encodeURIComponent(attachment);
+    const status = await metadataRoute(new NextRequest(statusUrl));
+    expect(await status.json()).toEqual({ ok: true, file: null, download: null });
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+    expect(store.getDatabase().prepare("select account_id from backup_download_owners").all()).toEqual([]);
+    if (fault === "locked publish") {
+      // The first unlocked observation retires this operation even if the
+      // original inode is subsequently put back in place.
+      renameSync(target, path.join(directory, "alternate"));
+      renameSync(held, target);
+      store.resetStoreForTests();
+      expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+    }
+
+    const retry = await saveRoute(saveRequest());
+    const filename = `sample (1).${ext}`;
+    expect(await retry.json()).toMatchObject({ ok: true, file: { filename }, download: { status: "saved" } });
+    expect(requestMock).toHaveBeenCalledTimes(2);
+    expect(readFileSync(target, "utf8")).toBe(fault === "locked publish" ? source : replacement ?? "part");
+    expect(readFileSync(path.join(directory, filename), "utf8")).toBe(source);
+    expect(store.getDownloadedFile("9201", attachment)?.filename).toBe(filename);
+    expect(store.getDatabase().prepare("select account_id from backup_download_owners").all())
+      .toEqual([{ account_id: "uid:9001" }]);
+    expect(store.getDatabase().prepare("select * from pending_downloads").all()).toEqual([]);
+  });
+
+  it("remembers an observed swap until the writer lock clears, even after an early return", () => {
+    const directory = temporaryDownloadDirectory();
+    const database = path.join(directory, "records.sqlite");
+    vi.stubEnv("WEIBO_IM_DB", database);
+    store.resetStoreForTests();
+    const db = store.getDatabase();
+    db.exec("pragma busy_timeout = 0");
+    const target = path.join(directory, "sample.txt");
+    const held = path.join(directory, "held");
+    writeFileSync(target, "saved", { flag: "wx" });
+    const record = {
+      localPath: target, filename: "sample.txt", attachmentUrl: attachment, messageId: "9201",
+      contentType: "text/plain", savedAt: 123, byteLength: 5, operationId: "blocked",
+      fileIdentity: fileIdentity(statSync(target, { bigint: true }))!,
+    };
+    store.stageDownload(record);
+    store.confirmDownload(record, "uid:1");
+    const lock = new DatabaseSync(database);
+    try {
+      lock.exec("begin immediate");
+      renameSync(target, held);
+      writeFileSync(target, "other", { flag: "wx" });
+      expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+      renameSync(target, path.join(directory, "other"));
+      renameSync(held, target);
+      expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+      expect(db.prepare("select * from downloaded_files").all()).toHaveLength(1);
+    } finally {
+      lock.close();
+    }
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+    expect(db.prepare("select * from downloaded_files").all()).toEqual([]);
+    expect(db.prepare("select * from backup_download_owners").all()).toEqual([]);
+    expect(readFileSync(target, "utf8")).toBe("saved");
+    expect(readFileSync(path.join(directory, "other"), "utf8")).toBe("other");
+  });
+
+  it("isolates superseded confirmations and late rollbacks even for identical paths and times", () => {
+    const localPath = path.join(temporaryDownloadDirectory(), "sample.txt");
+    writeFileSync(localPath, "saved", { flag: "wx" });
+    const first = {
+      localPath, filename: "sample.txt", attachmentUrl: attachment, messageId: "9201",
+      contentType: "text/plain", savedAt: 123, byteLength: 5, operationId: "one",
+      fileIdentity: fileIdentity(statSync(localPath, { bigint: true }))!,
+    };
+    const second = { ...first, operationId: "two" };
+    store.stageDownload(first);
+    store.stageDownload(second);
+    expect(() => store.confirmDownload(first, "uid:1")).toThrow();
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+    store.confirmDownload(second, "uid:2");
+    expect(() => store.confirmDownload(first, "uid:1")).toThrow();
+    expect(() => store.stageDownload(first)).toThrow();
+    store.deleteDownloadedFile(first);
+    expect(store.getDownloadedFile("9201", attachment)).toEqual(second);
+    expect(store.getDatabase().prepare("select account_id from backup_download_owners").all())
+      .toEqual([{ account_id: "uid:2" }]);
+  });
+
+  it("fails closed for incomplete identity and keeps path-only behavior for legacy rows", async () => {
+    const directory = temporaryDownloadDirectory();
+    const localPath = path.join(directory, "file.txt");
+    writeFileSync(localPath, "different length", { flag: "wx" });
+    const db = store.getDatabase();
+    db.prepare(`insert into downloaded_files
+      (message_id,attachment_url,filename,local_path,byte_length,content_type,saved_at)
+      values ('9201',?,'file.txt',?,7,'text/plain',123)`).run(attachment, localPath);
+    const status = async () => (await metadataRoute(new NextRequest(
+      "http://localhost/api/file?statusOnly=1&messageId=9201&url=" + encodeURIComponent(attachment)
+    ))).json();
+    expect(await status()).toMatchObject({ download: { status: "saved" } });
+    db.exec("update downloaded_files set operation_id='attempt'");
+    expect(await status()).toMatchObject({ download: null });
+    expect(readFileSync(localPath, "utf8")).toBe("different length");
+  });
+
   it("restores the real collision path after restart, then forgets a moved file", async () => {
     vi.stubEnv("WEIBO_COOKIE", "SUB=synthetic-download-cookie");
     const directory = temporaryDownloadDirectory();
     vi.stubEnv("WEIBO_IM_DB", path.join(directory, "records.sqlite"));
-    resetStoreForTests();
+    store.resetStoreForTests();
     requestMock.mockResolvedValue(new Response("saved bytes", {
       headers: {
         "content-type": "application/octet-stream",
@@ -312,7 +515,7 @@ describe("file attachment download boundary", () => {
 
     const saved = await saveRoute(saveRequest());
     expect((await saved.json()).file.filename).toBe("中文 报告 (最终)#1.bin");
-    resetStoreForTests();
+    store.resetStoreForTests();
 
     const statusUrl = "http://localhost/api/file?statusOnly=1&messageId=9201&url=" +
       encodeURIComponent(attachment);
