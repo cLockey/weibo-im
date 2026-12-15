@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { getDatabase, runInTransaction } from "@/server/store/db";
 import { matchesQuoteSender } from "@/server/weibo/normalize";
 import { mergeRange } from "@/server/store/ranges";
-import { columns, portableAddress, readRecord, recordQuote } from "./snapshot";
+import { columns, portableAddress, readRecord, recordQuote, scanRows } from "./snapshot";
 import { isDeepStrictEqual } from "node:util";
 import type { ChatRecord, Manifest } from "./protocol";
 import type { Operation } from "./archive";
@@ -182,7 +182,7 @@ export function mergeArchive(
   const saveOwner = db.prepare("insert or replace into backup_media_identity values(?,?,?,?,?,?)");
   return runInTransaction(() => {
     const result: MergeSummary = { added: 0, updated: 0, unchanged: 0, conflicts: 0, examples: [] };
-    for (const row of stage.prepare("select thread,doc from records").iterate()) {
+    for (const row of scanRows(stage.prepare("select thread,doc from records"))) {
       const key = String(row.thread);
       const incoming: ChatRecord = JSON.parse(String(row.doc));
       const skipped = write && known.get(key, incoming.id);

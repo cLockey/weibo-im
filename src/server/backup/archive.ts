@@ -24,7 +24,7 @@ import {
   type Manifest,
   type ChatRecord,
 } from "./protocol";
-import { listThreads, columns, readRecord, portableRecord, recoverBody } from "./snapshot";
+import { listThreads, columns, readRecord, portableRecord, recoverBody, scanRows } from "./snapshot";
 import {
   hash,
   mediaSegments,
@@ -85,9 +85,8 @@ export async function exportArchive(
     db.exec("begin");
     const losses = emptyLosses();
     const omissions = new Map<string, Omission["reason"]>();
-    for (const row of db
-      .prepare("select key,reason from backup_omissions where account_id=?")
-      .iterate(session.accountId))
+    const previous = db.prepare("select key,reason from backup_omissions where account_id=?");
+    for (const row of scanRows(previous, session.accountId))
       omissions.set(String(row.key), row.reason as Omission["reason"]);
     const omit = (reason: Omission["reason"], key: string, id?: string) =>
       omissions.set(omissionKey(reason, key, id), reason);
@@ -141,7 +140,7 @@ export async function exportArchive(
         pageBytes = 0;
         op.progress(`已打包 ${manifest.count} 条消息`);
       }
-      for (const row of rows.iterate(session.accountId, thread.key)) {
+      for (const row of scanRows(rows, session.accountId, thread.key)) {
         op.check();
         const message = readRecord(row);
         if (!message) {

@@ -74,6 +74,39 @@ afterEach(() => {
 });
 
 describe("portable backup", () => {
+  it("previews and restores every intact row across many pages", async () => {
+    const count = process.env.WEIBO_BACKUP_MILLION === "1" ? 1_000_000 : 8192;
+    const broken = count / 2;
+    const first = BigInt(a);
+    getDatabase().prepare(`
+      with recursive seq(n) as (select 1 union all select n+1 from seq where n<?)
+      insert into messages(account_id,conversation_key,message_id,message_ord,time,
+        raw_json,preserved_text,is_recalled,first_seen_at,last_seen_at)
+      select ?,?,cast(?+n as text),?+n,100,
+        case when n=? then '{' else json_object('id',cast(?+n as text),'text','row-'||n) end,
+        case when n<>? then 'row-'||n end,0,100,100 from seq
+    `).run(count, session.accountId, key, first, first, broken, first, broken);
+    const zip = path.join(root, "many-pages.zip");
+    await exportArchive(zip, session, "", false, op);
+    const stage = openStaging(path.join(root, "many-pages.sqlite"));
+    try {
+      const manifest = await validateArchive(zip, stage, session.accountId, "", op);
+      expect(manifest.losses?.skipped).toBe(1);
+      machine("many-pages-target");
+      const db = getDatabase();
+      expect(mergeArchive(stage, manifest, false, op).added).toBe(count - 1);
+      expect(db.prepare("select count(*) n from messages").get()?.n).toBe(0);
+      expect(mergeArchive(stage, manifest, true, op).added).toBe(count - 1);
+      expect(db.prepare(`
+        select count(*) n from messages where message_ord-? between 1 and ?
+          and message_ord<>? and message_id=cast(message_ord as text)
+          and preserved_text='row-'||(message_ord-?)
+      `).get(first, count, first + BigInt(broken), first)?.n).toBe(count - 1);
+    } finally {
+      stage.close();
+    }
+  }, process.env.WEIBO_BACKUP_MILLION === "1" ? 600_000 : 30_000);
+
   it.each(["locked", "unlocked"])("keeps a newer rejection when an old backup resumes %s", async (phase) => {
     save(a, "file", { media_type: 5, fids: ["889"] });
     const db = getDatabase();

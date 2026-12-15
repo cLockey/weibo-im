@@ -1,4 +1,4 @@
-import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from "node:sqlite";
 import {
   id,
   messageBody,
@@ -16,6 +16,15 @@ export const columns = `message_id, time, raw_json, original_json, quote_source_
   preserved_image, is_recalled, summary_only, first_seen_at, last_seen_at`;
 
 type Body = ChatRecord["message"];
+
+// Node 22.15 can finalize the statement while its iterator is still reading rows.
+// Keep the owner alive exactly as long as the cursor, without buffering the result.
+const cursorOwners = new WeakMap<object, StatementSync>();
+export function scanRows(statement: StatementSync, ...params: SQLInputValue[]) {
+  const cursor = statement.iterate(...params);
+  cursorOwners.set(cursor, statement);
+  return cursor;
+}
 
 function decode(json: unknown) {
   try {
@@ -295,9 +304,8 @@ export function listThreads(
     const key = String(row.k);
     if (!keySchema.safeParse(key).success) {
       omit("threads", key);
-      for (const message of db
-        .prepare("select message_id from messages where account_id=? and conversation_key=?")
-        .iterate(account, key))
+      const messages = db.prepare("select message_id from messages where account_id=? and conversation_key=?");
+      for (const message of scanRows(messages, account, key))
         omit("skipped", key, String(message.message_id));
       continue;
     }
