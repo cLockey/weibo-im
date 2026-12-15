@@ -74,6 +74,16 @@ describe("群横幅过滤", () => {
     expect(normalizeMessage({ content: "感谢", type: 321 }).banner).toBeUndefined();
   });
 
+  it("distinguishes verified filtered arrivals from a plain upstream zero", async () => {
+    saveBannerFilter(session.accountId, "31", rule, emptyBannerFilter);
+    const messages = Array.from({ length: 5 }, (_, i) => ({ ...banner, id: String(101 - i) }));
+    vi.mocked(fetchBannerHistory).mockResolvedValue({ messages, readMid: BigInt(96) });
+    const [filtered] = await applyBannerFilters(session, [{ ...contact, unread_count: 5 }]);
+    expect(filtered).toMatchObject({ unread_count: 0, filteredUnread: { count: 5, firstId: "97" } });
+    const [empty] = await applyBannerFilters(session, [{ ...contact, unread_count: 0 }]);
+    expect(empty.filteredUnread).toBeUndefined();
+  });
+
   it("limits badges to arrivals since last_read_mid and reuses a verified result across refreshes", async () => {
     saveBannerFilter(session.accountId, "31", rule, emptyBannerFilter);
     vi.mocked(fetchBannerHistory).mockResolvedValue({ messages: [banner], readMid: BigInt(100) });

@@ -227,7 +227,7 @@ const ConversationRow = React.memo(function ConversationRow({
       />
 
       {privacy ? (
-        hasUnread && <span aria-hidden className="absolute top-2 left-1/2 ml-3 size-2 rounded-full bg-destructive ring-2 ring-secondary" />
+        hasUnread && <span data-testid="conversation-unread-dot" aria-hidden className="absolute top-2 left-1/2 ml-3 size-2 rounded-full bg-destructive ring-2 ring-secondary" />
       ) : (
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex items-baseline justify-between gap-1">

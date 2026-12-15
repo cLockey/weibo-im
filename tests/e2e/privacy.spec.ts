@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_MESSAGES_GROUP_101 } from "../fixtures/synthetic-data";
+import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACTS_RESPONSE, SYNTHETIC_MESSAGES_GROUP_101 } from "../fixtures/synthetic-data";
 import { setupDeterministicMocks } from "./helpers/mock-network";
 
 test("startup is blank, clicking either active row closes it without losing drafts", async ({ page }) => {
@@ -33,6 +33,39 @@ test("startup is blank, clicking either active row closes it without losing draf
   await page.reload();
   await expect(group).toBeVisible();
   await expect(blank).toBeVisible();
+});
+
+test("an unopened avatar, unread total and filter survive a zero-count contacts refresh", async ({ page }) => {
+  await page.clock.install();
+  const { getRecordedReads } = await setupDeterministicMocks(page);
+  let first = true;
+  await page.route("**/api/weibo/contacts*", async route => {
+    const contacts = SYNTHETIC_CONTACTS_RESPONSE.contacts.map(row => ({
+      ...row, unread_count: first && row.user.id === "101" ? 1 : 0, hasMention: false,
+    }));
+    // Changing the order gives us a visible signal that the new snapshot has actually rendered.
+    await route.fulfill({ json: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts: first ? contacts : contacts.reverse() } });
+  });
+  await page.goto("/");
+  const group = page.getByTestId("conversation-group-101");
+  const total = page.getByLabel("会话筛选").getByText("1", { exact: true });
+  await expect(group.getByTestId("conversation-unread-badge")).toHaveText("1");
+  await page.getByRole("button", { name: "开启隐私模式" }).click();
+  await expect(group).toHaveAccessibleName("群聊 1，未读");
+  first = false;
+  await page.clock.fastForward(12_500);
+  await expect(group).toHaveAccessibleName("群聊 3，未读");
+  await expect(group.getByTestId("conversation-unread-dot")).toBeVisible();
+  await expect(total).toBeVisible();
+  await page.getByLabel("会话筛选").getByRole("button", { name: /^未读/ }).click();
+  await expect(group).toBeVisible();
+  await expect(page.getByTestId("conversation-dm-303")).toHaveCount(0);
+  expect(getRecordedReads()).toEqual([]);
+  await group.click();
+  await expect(page.getByTestId("message-1001")).toBeVisible();
+  await expect(total).toHaveCount(0);
+  await expect(group).toHaveCount(0);
+  expect(getRecordedReads()).toMatchObject([{ id: "101", isGroup: true }]);
 });
 
 test("privacy mode masks an open chat and Agent scope, persists on reload and restores identities on exit", async ({ page }) => {

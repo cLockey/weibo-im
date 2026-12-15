@@ -61,6 +61,147 @@ beforeEach(async () => {
 afterEach(() => { controller.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Astro state-machine acceptance", () => {
+  it.each([2, 1])("keeps a background unread through repeated zero counts until the desktop confirms it (type %i)", async type => {
+    const row = { ...contacts[1], user: { ...contacts[1].user, type }, unread_count: 1, hasMention: true };
+    const key = type === 2 ? "group:202" : "dm:202";
+    const refresh = (entry: WeiboContact) => vi.mocked(transport.fetchContacts).mockResolvedValue({
+      ok: true, accountId: "test-account", contacts: [contacts[0], entry], upstream: upstreamOk,
+    });
+    refresh(row);
+    await controller.refreshContacts();
+    const zero = { ...row, unread_count: 0, hasMention: false };
+    refresh(zero);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 1, hasMention: true });
+    controller.closeConversation();
+    await vi.advanceTimersByTimeAsync(24_000);
+    expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 1, hasMention: true });
+    expect(transport.postRead).not.toHaveBeenCalled();
+    expect(toasts).not.toHaveBeenCalled();
+
+    // Retaining the badge must not swallow the next 0 -> 1 notification.
+    const next = { ...row, message: message("2024", 11), hasMention: false };
+    refresh(next);
+    await controller.refreshContacts();
+    await controller.refreshContacts();
+    expect(toasts).toHaveBeenCalledTimes(1);
+    expect(toasts.mock.calls[0][0].body).toContain("message-2024");
+
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("202", [next.message]), conversationKey: key });
+    await controller.selectConversation(key);
+    vi.mocked(transport.postRead).mockRejectedValueOnce(new Error("read failed"));
+    await controller.acknowledge();
+    controller.closeConversation();
+    refresh({ ...next, unread_count: 0 });
+    await controller.refreshContacts();
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(1);
+    vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("202", [next.message]), conversationKey: key });
+    vi.mocked(transport.postRead).mockResolvedValueOnce({ ...acknowledgement("202"), conversationKey: key });
+    await controller.selectConversation(key);
+    await controller.acknowledge();
+    controller.closeConversation();
+    refresh(next);
+    await controller.refreshContacts();
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(0);
+  });
+
+  it("keeps the badge without rolling the preview back, freezing it or inventing a new notification", async () => {
+    const refresh = async (id: string) => {
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+        contacts: [contacts[0], { ...contacts[1], message: message(id), unread_count: 0 }], upstream: upstreamOk });
+      await controller.refreshContacts();
+    };
+    await refresh("2022");
+    expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 5, message: { id: "2023" } });
+    await refresh("2024");
+    expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 5, message: { id: "2024" } });
+    expect(toasts).not.toHaveBeenCalled();
+    expect(transport.postRead).not.toHaveBeenCalled();
+  });
+
+  it.each(["recall", "banner"])("does not let a new %s erase older unread messages on repeated refresh", async reason => {
+    const { knownBanner } = await import("@/domain/im/banner-filter");
+    const filter = { enabled: true, keys: ["known:luck"] };
+    const head = reason === "recall"
+      ? { ...message("2024"), isRecalled: true }
+      : { ...message("2024"), banner: knownBanner("luck") };
+    const entry = { ...contacts[1], unread_count: 0, bannerFilter: filter, message: head };
+    vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+      contacts: [contacts[0], entry], upstream: upstreamOk });
+    for (let i = 0; i < 2; i++) {
+      await controller.refreshContacts();
+      expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 5, message: { id: "2024" } });
+    }
+    expect(transport.postRead).not.toHaveBeenCalled();
+  });
+
+  it("subtracts a recalled unread message at most once from a larger count", async () => {
+    const entry = { ...contacts[1], unread_count: 0, message: { ...contacts[1].message, isRecalled: true } };
+    vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+      contacts: [contacts[0], entry], upstream: upstreamOk });
+    await controller.refreshContacts();
+    await controller.refreshContacts();
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(4);
+  });
+
+  it("does not subtract a self-authored preview when it is recalled", async () => {
+    const own = { ...contacts[1].message, isSelf: true };
+    for (const isRecalled of [false, true]) {
+      const entry = { ...contacts[1], unread_count: isRecalled ? 0 : 1, message: { ...own, isRecalled } };
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+        contacts: [contacts[0], entry], upstream: upstreamOk });
+      await controller.refreshContacts();
+    }
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(1);
+  });
+
+  it.each([
+    { latest: "2023", first: "2019", filtered: 5, remaining: 0 },
+    { latest: "2024", first: "2019", filtered: 6, remaining: 0 },
+    { latest: "2030", first: "2024", filtered: 7, remaining: 5 },
+  ])("accepts a saved filter only when its verified range $first–$latest covers the old unread", async ({ latest, first, filtered, remaining }) => {
+    const { knownBanner } = await import("@/domain/im/banner-filter");
+    const filter = { enabled: true, keys: ["known:luck"] };
+    const entry = { ...contact("202", 0), bannerFilter: filter, filteredUnread: { count: filtered, firstId: first },
+      message: { ...message(latest), banner: knownBanner("luck") } };
+    vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+      contacts: [contacts[0], entry], upstream: upstreamOk });
+    controller.bannerFilterSaved("test-account", "202", filter);
+    await vi.advanceTimersByTimeAsync(0);
+    await controller.refreshContacts();
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(remaining);
+    expect(transport.postRead).not.toHaveBeenCalled();
+  });
+
+  it("clears a single matching recall or banner exclusion and resets unread on account change", async () => {
+    const { knownBanner } = await import("@/domain/im/banner-filter");
+    const refresh = async (entry: WeiboContact, accountId = "test-account") => {
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId, contacts: [contacts[0], entry], upstream: upstreamOk });
+      await controller.refreshContacts();
+    };
+    const last = contacts[1].message;
+    await refresh({ ...contacts[1], unread_count: 1 });
+    await refresh({ ...contacts[1], unread_count: 0, message: { ...last, kind: "recalled", isRecalled: true } });
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(0);
+    const banner = { ...message("2024"), banner: knownBanner("luck") };
+    await refresh({ ...contacts[1], message: banner, unread_count: 1 });
+    await refresh({ ...contacts[1], message: banner, unread_count: 0, bannerFilter: { enabled: true, keys: ["known:luck"] } });
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(0);
+    await refresh(contacts[1]);
+    await refresh(contact("202", 0), "other-account");
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(0);
+  });
+
+  it("keeps a filtered group's unread when a partial summary resolves to an ordinary message", async () => {
+    const group = { ...contact("202", 0), bannerFilter: { enabled: true, keys: ["known:luck"] } };
+    for (const summaryOnly of [true, false]) {
+      vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "test-account",
+        contacts: [contacts[0], { ...group, message: { ...group.message, summaryOnly } }], upstream: upstreamOk });
+      await controller.refreshContacts();
+      expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 5, message: { summaryOnly } });
+    }
+  });
+
   it("masks both channels of new message notifications immediately after switching on privacy", async () => {
     const desktop = vi.spyOn(notifications, "notifyDesktop").mockImplementation(() => {});
     controller.configure({ onToast: toasts, privacyMode: true, settings: {

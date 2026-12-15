@@ -145,6 +145,8 @@ export interface DesktopGroupReminder {
 
 export interface WeiboContact {
   bannerFilter?: BannerFilter;
+  /** Verified range when group history contains only filtered unread arrivals. */
+  filteredUnread?: { count: number; firstId: string };
   desktopReminder?: DesktopGroupReminder;
   groupNotificationSetting?: string;
   groupNotices?: Record<string, GroupNotice>;

@@ -82,12 +82,13 @@ interface Checkpoint {
   latest: string;
   upstreamUnread: number;
   count: number;
+  filteredUnread?: WeiboContact["filteredUnread"];
   mention: boolean;
   latestMessage: WeiboMessage;
 }
 
-// Reclassify stored unread summaries when the known banner templates change.
-const checkpointVersion = 4;
+// Reclassify stored summaries when the templates or the counts we track change.
+const checkpointVersion = 5;
 
 // Contacts have only an aggregate count. Enumerate the interval (last_read_mid, summary MID]
 // on full history, stopping once enough visible arrivals account for the entire upstream count.
@@ -99,6 +100,8 @@ async function inspectUnread(session: ServerSession, contact: WeiboContact, filt
   let cursor = "0";
   let boundary: bigint | null = null;
   let count = 0;
+  let filtered = 0;
+  let firstFiltered = upper;
   let mention = false;
   let head: RawWeiboMsg | undefined;
   const seen = new Set<string>();
@@ -117,7 +120,11 @@ async function inspectUnread(session: ServerSession, contact: WeiboContact, filt
       if (ord > upper || (boundary !== null && ord <= boundary) || seen.has(id)) continue;
       seen.add(id);
       const message = normalizeMessage(raw, session.ownUserId);
-      if (!message.isSelf && !hidesBanner(filter, message)) {
+      if (message.isSelf) continue;
+      if (hidesBanner(filter, message)) {
+        filtered++;
+        if (ord < firstFiltered) firstFiltered = ord;
+      } else {
         count++;
         mention ||= isMessageMention(message);
       }
@@ -130,6 +137,7 @@ async function inspectUnread(session: ServerSession, contact: WeiboContact, filt
   }
   if (!head) throw new UpstreamProtocolError("群历史尚未包含摘要消息");
   return { version: checkpointVersion, latest, upstreamUnread: limit, count: Math.min(limit, count), mention: limit > 0 && mention,
+    filteredUnread: limit && !count && filtered >= limit ? { count: limit, firstId: String(firstFiltered) } : undefined,
     latestMessage: normalizeMessage(head, session.ownUserId) };
 }
 
@@ -161,6 +169,7 @@ export async function applyBannerFilters(session: ServerSession, contacts: Weibo
       }
     }
     return { ...contact, bannerFilter: filter, unread_count: checkpoint.count, hasMention: checkpoint.mention,
+      filteredUnread: checkpoint.filteredUnread,
       message: { ...checkpoint.latestMessage, groupNotice: contact.message.groupNotice ?? checkpoint.latestMessage.groupNotice } };
   }));
 }

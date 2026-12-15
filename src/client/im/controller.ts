@@ -146,6 +146,12 @@ function sameUpstreamState(left: UpstreamStatus | null, right: UpstreamStatus): 
     left?.error?.message === right.error?.message;
 }
 
+function excludedPreview(contact: WeiboContact): boolean {
+  const { message, bannerFilter } = contact;
+  return !!message.isRecalled || message.kind === "recalled" ||
+    (!message.summaryOnly && hidesBanner(bannerFilter, message));
+}
+
 export class ImController {
   private snapshot: ImSnapshot = {
     accountId: "", contacts: [], contactsLoading: true, contactsError: null, contactsErrorCode: null,
@@ -162,6 +168,9 @@ export class ImController {
   private contactVersions = new Map<string, number>();
   private mentionVersions = new Map<string, number>();
   private acknowledgedLatest = new Map<string, string>();
+  // Locally retained badges have a reported count of zero. Track the last counted preview
+  // so that a withdrawal can subtract it only once, even if newer previews arrive.
+  private retainedUnread = new Map<string, string>();
   private pendingGroupHistory = new Map<string, string>();
   private notified = new Set<string>();
   // History and contact summaries are polled independently. Keep only live messages which
@@ -324,6 +333,7 @@ export class ImController {
     this.contactVersions.clear();
     this.mentionVersions.clear();
     this.acknowledgedLatest.clear();
+    this.retainedUnread.clear();
     this.notified.clear();
     this.awaitingGroupNotice.clear();
     this.pendingGroupHistory.clear();
@@ -398,6 +408,8 @@ export class ImController {
         this.resetAccount("账号已切换，已清除旧会话状态");
       }
       const existing = new Map(this.snapshot.contacts.map(contact => [getContactConversationKey(contact), contact]));
+      const previouslyRetained = this.retainedUnread;
+      const retained = new Map<string, string>();
       const refreshedContacts = result.contacts.map(contact => {
         const key = getContactConversationKey(contact);
         const previous = existing.get(key);
@@ -408,20 +420,38 @@ export class ImController {
         if (desktopReminder) contact = { ...contact, desktopReminder };
         if (!previous) return custom ? { ...contact, isMuted: true } : contact;
         const changedDuringRequest = capturedVersions.get(key) !== this.contactVersions.get(key);
-        const sameAcknowledgedMessage = this.acknowledgedLatest.get(key) === getMessageId(contact.message);
         const selected = key === this.snapshot.selectedKey;
         const previousId = getMessageId(previous.message);
         const summaryId = getMessageId(contact.message);
-        const behindPoll = selected && contact.bannerFilter?.enabled && /^\d+$/.test(previousId) &&
+        const sameAcknowledgedMessage = this.acknowledgedLatest.get(key) === summaryId;
+        const keepBadge = previous.unread_count > 0 && !contact.unread_count;
+        const staleSummary = ((selected && contact.bannerFilter?.enabled) || keepBadge) && /^\d+$/.test(previousId) &&
           /^\d+$/.test(summaryId) && BigInt(summaryId) < BigInt(previousId);
-        const protectRead = changedDuringRequest || sameAcknowledgedMessage || behindPoll || (selected && !contact.bannerFilter);
+        const keepSummary = changedDuringRequest || sameAcknowledgedMessage || staleSummary || (selected && !contact.bannerFilter);
+        // A background zero is not a read receipt. Only a full history recount can
+        // exclude multiple arrivals. A matching preview alone accounts for at most one.
+        if (keepBadge) {
+          const countedId = previouslyRetained.get(key) ?? previousId;
+          const filtered = contact.filteredUnread;
+          const allFiltered = !keepSummary && filtered && filtered.count >= previous.unread_count &&
+            /^\d+$/.test(countedId) && /^\d+$/.test(filtered.firstId) && BigInt(filtered.firstId) <= BigInt(countedId);
+          const subtract = !keepSummary && !!countedId && countedId === summaryId && !previous.message.isSelf && !contact.message.isSelf &&
+            !excludedPreview(previous) && excludedPreview(contact);
+          const count = allFiltered ? 0 : previous.unread_count - (subtract ? 1 : 0);
+          if (count) {
+            retained.set(key, subtract ? "" : countedId);
+            contact = { ...contact, unread_count: count, hasMention: previous.hasMention };
+          }
+        }
         if (changedDuringRequest) contact = { ...contact, bannerFilter: previous.bannerFilter };
         return { ...contact, isMuted: group ? custom || contact.isMuted : previous.isMuted,
           ...(changedDuringRequest && group ? { groupNotificationSetting: previous.groupNotificationSetting, isMuted: previous.isMuted } : {}),
-          ...(protectRead ? { message: getMessageId(previous.message) === getMessageId(contact.message) && contact.message.groupNotice
-            ? { ...previous.message, groupNotice: contact.message.groupNotice } : previous.message, unread_count: previous.unread_count, hasMention: previous.hasMention } : {}) };
+          ...(keepSummary ? { message: previousId === summaryId && contact.message.groupNotice
+            ? { ...previous.message, groupNotice: contact.message.groupNotice } : previous.message,
+            unread_count: previous.unread_count, hasMention: previous.hasMention } : {}) };
       });
       const contacts = reconcileContacts(this.snapshot.contacts, refreshedContacts);
+      this.retainedUnread = retained;
       if (wasEmpty || !existing.size) {
         contacts.forEach(contact => this.notified.add(getContactConversationKey(contact) + ":" + getMessageId(contact.message)));
       }
@@ -466,7 +496,10 @@ export class ImController {
           if (readHistory && this.pendingGroupHistory.has(key)) {
             await this.notifyGroupHistory(contact, this.pendingGroupHistory.get(key)!, request.signal);
             if (request.signal.aborted) return;
-          } else if (changed && (local || contact.unread_count > previous.unread_count)) this.notify(contact, contact.message);
+          } else if (changed) {
+            const baseline = previouslyRetained.has(key) ? 0 : previous.unread_count;
+            if (local || (!retained.has(key) && contact.unread_count > baseline)) this.notify(contact, contact.message);
+          }
         }
       }
     } catch (error) {
@@ -787,6 +820,7 @@ export class ImController {
         expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
       this.acknowledgedLatest.set(key, latestId);
+      this.retainedUnread.delete(key);
       this.updateContact(key, latest => ({ ...latest,
         unread_count: Math.max(0, latest.unread_count - unreadSnapshot),
         hasMention: (this.mentionVersions.get(key) || 0) > mentionSnapshot && latest.hasMention }));
