@@ -31,6 +31,63 @@ const FILE_MESSAGES = {
   nextCursor: null,
 };
 
+for (const video of [false, true]) {
+  test(`${video ? "video" : "file"} keeps a pending download across remounts and allows retry`, async ({ page }) => {
+    const original = FILE_MESSAGES.messages[0];
+    const message = video ? { ...original, media_type: 10, fids: ["70016"] } : original;
+    await setupDeterministicMocks(page, { messagesMap: {
+      "101": { ...FILE_MESSAGES, messages: [message] },
+      "202": { ...FILE_MESSAGES, conversationKey: "group:202" },
+    } });
+    await page.route("**/api/video?*", route => route.fulfill({ status: 204 }));
+    const attempts = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const actions: string[] = [];
+    await page.route("**/api/file*", async (route, request) => {
+      if (request.method() !== "POST") {
+        await route.fulfill({ json: { file: { filename: "pending.txt", byteLength: 12 }, download: null } });
+        return;
+      }
+      const index = actions.push(request.postDataJSON().action) - 1;
+      await attempts[index]?.promise;
+      if (index === 0) {
+        await route.fulfill({ status: 502, json: { error: { message: "Source unavailable" } } });
+      } else {
+        await route.fulfill({ json: { file: { filename: "saved.txt", byteLength: 12 }, download: { status: "saved" } } });
+      }
+    });
+    await page.goto("/");
+    const openPlayer = page.getByTitle("播放视频");
+    const file = page.locator('[data-slot="message-file-download"]');
+    const action = video ? page.getByTitle("下载视频") : file;
+    if (video) await openPlayer.click();
+    for (const [index, attempt] of attempts.entries()) {
+      await action.click();
+      await expect.poll(() => actions.length).toBe(index + 1);
+      await expect(action).toBeDisabled();
+      if (video) {
+        await page.getByTitle("关闭视频").click();
+        await expect(action).toHaveCount(0);
+        await openPlayer.click();
+      } else {
+        await page.getByTestId("conversation-group-202").click();
+        await expect(page.getByTestId("message-pane")).toHaveAttribute("data-conversation-key", "group:202");
+        await expect(file).toBeEnabled();
+        await page.getByTestId("conversation-group-101").click();
+      }
+      await expect(action).toBeDisabled();
+      attempt.resolve();
+      if (index === 0) {
+        await expect(page.getByText("Source unavailable")).toBeVisible();
+        await expect(action).toBeEnabled();
+      }
+    }
+    if (video) await expect(page.getByTitle("在访达中显示视频")).toBeEnabled();
+    else await expect(file).toHaveText("打开");
+    await expect(page.getByText("Source unavailable")).toHaveCount(0);
+    expect(actions).toEqual(["download", "download"]);
+  });
+}
+
 test("file download persists, opens in the file manager, and recovers from stale paths", async ({
   page,
 }) => {

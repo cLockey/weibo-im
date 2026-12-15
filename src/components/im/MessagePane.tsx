@@ -54,6 +54,7 @@ import { cn, dayKeyOf, formatDayLabel } from "@/lib/utils";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import { ImageViewerModal } from "./ImageViewerModal";
 import { MessageImageAccount, MessageImagesVisible } from "@/client/im/message-image";
+import { DownloadScope } from "@/client/im/attachment-download";
 import {
   MessageBubble,
   MessageNotice,
@@ -1235,6 +1236,7 @@ export const MessagePane = React.memo(function MessagePane({
   const isMuted = contact.isMuted;
 
   return (
+    <DownloadScope value={scope}>
     <MessageImageAccount value={accountId}>
     <MessageImagesVisible value={viewer.selectedIndex < 0}>
     <main
@@ -1683,5 +1685,6 @@ export const MessagePane = React.memo(function MessagePane({
     </main>
     </MessageImagesVisible>
     </MessageImageAccount>
+    </DownloadScope>
   );
 });

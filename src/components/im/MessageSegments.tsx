@@ -13,6 +13,7 @@ import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
 import { weiboFileUrl } from "@/domain/im/message";
 import { originalImageSource, type MessageImageSource } from "@/domain/im/message-image";
 import { MessageImageAccount, MessageImagesVisible, messageImageUrl } from "@/client/im/message-image";
+import { DownloadScope, observeDownload, startDownload } from "@/client/im/attachment-download";
 import { useVisibleImage } from "@/client/im/useVisibleImage";
 import { MessageVideo } from "./MessageVideo";
 import { TextActionMenu } from "./TextActionMenu";
@@ -207,14 +208,33 @@ function isSavedDownload(payload: unknown): boolean {
   return (payload as FileResponsePayload).download?.status === "saved";
 }
 
+async function downloadFile(messageId: string, url: string) {
+  const response = await fetch("/api/file", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "download", messageId, url }),
+  });
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(downloadErrorMessage(payload));
+  const saved = fileDetails(payload);
+  if (!saved || saved.byteLength === null || saved.byteLength <= 0) {
+    throw new Error("文件未能保存，请重试");
+  }
+  return { filename: saved.filename, byteLength: saved.byteLength };
+}
+
 function FileSegment({
+  downloadKey,
   caption,
   compact,
   label,
   messageId,
   query,
   url,
-}: Extract<MessageSegment, { kind: "file" }> & { caption?: TextSegment; compact?: boolean; messageId: string; query: string }) {
+}: Extract<MessageSegment, { kind: "file" }> & {
+  caption?: TextSegment; compact?: boolean; downloadKey: string; messageId: string; query: string;
+}) {
   const [state, setState] = React.useState<"idle" | "downloading" | "saved" | "opening">("idle");
   const [error, setError] = React.useState("");
   const [metadataState, setMetadataState] = React.useState<"loading" | "ready" | "failed">("loading");
@@ -227,6 +247,17 @@ function FileSegment({
     stateRef.current = next;
     setState(next);
   }, []);
+
+  React.useLayoutEffect(() => observeDownload(downloadKey, update => {
+    ++requestRevisionRef.current;
+    busyRef.current = update.state === "downloading";
+    setError(update.state === "failed" ? update.error : "");
+    if (update.state === "saved") {
+      setDetails(update.file);
+      setMetadataState("ready");
+    }
+    transition(update.state === "failed" ? "idle" : update.state);
+  }), [downloadKey, transition]);
 
   const refreshStatus = React.useCallback(async (
     statusOnly: boolean,
@@ -267,7 +298,7 @@ function FileSegment({
   React.useEffect(() => {
     const controller = new AbortController();
     const initialCheck = window.setTimeout(() => {
-      void refreshStatus(Boolean(compact), controller.signal);
+      if (!busyRef.current) void refreshStatus(Boolean(compact), controller.signal);
     }, 0);
 
     const revalidateWhenVisible = () => {
@@ -289,43 +320,9 @@ function FileSegment({
     };
   }, [compact, refreshStatus]);
 
-  async function saveFile() {
+  function saveFile() {
     if (busyRef.current) return;
-    busyRef.current = true;
-    const revision = ++requestRevisionRef.current;
-    transition("downloading");
-    setError("");
-    try {
-      const response = await fetch("/api/file", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "download", messageId, url }),
-      });
-      let payload: unknown = null;
-      try {
-        payload = await response.json();
-      } catch {
-        // The status still gives a useful failure when an intermediary returned no JSON body.
-      }
-      if (!response.ok) {
-        throw new Error(downloadErrorMessage(payload));
-      }
-      const saved = fileDetails(payload);
-      if (!saved || saved.byteLength === null || saved.byteLength <= 0) {
-        throw new Error("文件未能保存，请重试");
-      }
-      if (revision !== requestRevisionRef.current) return;
-      setDetails(saved);
-      setMetadataState("ready");
-      transition("saved");
-    } catch (cause: unknown) {
-      if (revision !== requestRevisionRef.current) return;
-      setError(cause instanceof Error ? cause.message : "文件下载失败，请稍后重试");
-      transition("idle");
-    } finally {
-      busyRef.current = false;
-    }
+    void startDownload(downloadKey, () => downloadFile(messageId, url));
   }
 
   async function openFile() {
@@ -504,6 +501,7 @@ export function MessageSegments({
   onOpenImage,
   trailing,
 }: MessageSegmentsProps) {
+  const scope = React.useContext(DownloadScope);
   const query = highlightQuery?.trim() ?? "";
   const lastIndex = segments.length - 1;
   let mediaSlot = 0;
@@ -543,15 +541,20 @@ export function MessageSegments({
         }
 
         if (segment.kind === "video") {
-          return <MessageVideo key={segment.fid} fid={segment.fid} posterUrl={segment.posterUrl}
-            fileAction={<FileSegment kind="file" compact label="视频" url={weiboFileUrl(segment.fid)} messageId={messageId} query="" />} />;
+          const url = weiboFileUrl(segment.fid);
+          const downloadKey = JSON.stringify([scope, messageId, url]);
+          return <MessageVideo key={downloadKey} fid={segment.fid} posterUrl={segment.posterUrl}
+            fileAction={<FileSegment kind="file" compact label="视频" url={url} messageId={messageId}
+              downloadKey={downloadKey} query="" />} />;
         }
 
         if (segment.kind === "file") {
           const preceding = segments[segmentIndex - 1];
+          const downloadKey = JSON.stringify([scope, messageId, segment.url]);
           return (
             <FileSegment
-              key={`${segmentIndex}-${segment.url}`}
+              key={`${segmentIndex}-${downloadKey}`}
+              downloadKey={downloadKey}
               {...segment}
               caption={preceding?.kind === "text" && preceding.text === segment.label ? preceding : undefined}
               query={query}
