@@ -106,7 +106,8 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
   }
 
   const handleKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[role="menu"]'))) return;
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
+        (event.target instanceof Element && event.target.closest('[role="menu"]'))) return;
     const pan = event.shiftKey;
     switch (event.key) {
       case "ArrowLeft":
@@ -135,9 +136,10 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
   });
 
   useEffect(() => {
-    // WebKit can move focus to the document when a paging button is disabled or disappears.
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    // Base UI stops arrow keys at the dialog. Capture before bubbling, including
+    // when a disappearing paging button leaves focus on the document in WebKit.
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
   }, []);
 
   // Trackpad pinch arrives as a wheel event with `ctrlKey`; it needs a gentler step than a mouse.
@@ -279,7 +281,7 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
           {Math.round(scale * 100)}%
         </span>
 
-        <Separator orientation="vertical" className="mx-1 h-4 bg-border/30" />
+        <Separator orientation="vertical" className="mx-1 h-4 bg-border/30 data-vertical:self-center" />
 
         <ViewerAction
           label="放大 (+)"
@@ -309,14 +311,14 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
           <RotateCw className="size-4" />
         </ViewerAction>
 
-        <Separator orientation="vertical" className="mx-1 h-4 bg-border/30" />
+        <Separator orientation="vertical" className="mx-1 h-4 bg-border/30 data-vertical:self-center" />
 
         <ViewerAction label="保存图片" onClick={actions.save}><Download className="size-4" /></ViewerAction>
         <ViewerAction label="使用系统应用打开原图" onClick={openOriginal} disabled={openingOriginal}>
           {openingOriginal ? <Spinner /> : <ExternalLink className="size-4" />}
         </ViewerAction>
 
-        <Separator orientation="vertical" className="mx-1 h-4 bg-border/30" />
+        <Separator orientation="vertical" className="mx-1 h-4 bg-border/30 data-vertical:self-center" />
 
         <Button type="button" variant="ghost" onClick={onClose} aria-label="关闭 (ESC)" title="关闭图片预览 (Esc)"
           className="rounded-full bg-background/15 px-3 text-sm text-background hover:bg-background/25 hover:text-background">

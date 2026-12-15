@@ -34,6 +34,23 @@ test("the viewer keeps Close away from window controls and returns to the chat",
     const image = await photo.boundingBox();
     expect(image!.y + image!.height).toBeLessThan((await tools.boundingBox())!.y);
   }
+  await viewer.getByRole("button", { name: "放大 (+)", exact: true }).click();
+  await page.keyboard.press("ArrowLeft");
+  await expect(viewer.getByText("1 / 2")).toBeVisible();
+  await expect(viewer.getByText("100%")).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(viewer.getByText("2 / 2")).toBeVisible();
+  await page.keyboard.press("ArrowUp");
+  await expect(viewer.getByText("125%")).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await expect(viewer.getByText("100%")).toBeVisible();
+  await viewer.getByRole("img", { name: "图片预览" }).click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "图片操作" });
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(viewer.getByText("100%")).toBeVisible();
   await viewer.getByRole("button", { name: "上一张" }).click();
   await expect(viewer.getByText("1 / 2")).toBeVisible();
   await close.click();
