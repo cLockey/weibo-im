@@ -176,6 +176,20 @@ const MIGRATIONS: Migration[] = [
       primary key(message_id, attachment_url)
     )`);
   },
+  `create table if not exists backup_omissions (
+    account_id text not null, key text not null, reason text not null,
+    primary key(account_id,key)
+  );
+  create table if not exists backup_record_issues (
+    account_id text not null, conversation_key text not null, message_id text not null,
+    core integer not null, preview integer not null,
+    primary key(account_id,conversation_key,message_id)
+  );
+  create table if not exists backup_media_identity (
+    account_id text not null, conversation_key text not null, message_id text not null,
+    slot integer not null, identity text not null, reason text,
+    primary key(account_id,conversation_key,message_id,slot)
+  );`,
 ];
 
 export function resolveDatabasePath(): string {

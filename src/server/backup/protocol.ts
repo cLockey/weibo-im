@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const FORMAT = "weibo-im-history";
-export const VERSION = 1;
+export const VERSION = 2;
 export const limits = {
   entries: 100_000,
   archive: 16 * 1024 ** 3,
@@ -13,7 +13,7 @@ export const limits = {
 const text = z.string().max(1024 ** 2);
 const number = z.number().int().safe();
 const nonnegative = number.nonnegative();
-const id = z
+export const id = z
   .string()
   .regex(/^(0|[1-9]\d{0,18})$/)
   .refine((value) => BigInt(value) <= BigInt("9223372036854775807"));
@@ -25,13 +25,13 @@ const user = z.object({
   screen_name: text.optional(),
   profile_image_url: text.optional(),
   avatar_large: text.optional(),
-  verified: z.coerce.boolean().optional(),
+  verified: z.boolean().optional(),
   verified_type: number.optional(),
   type: number.optional(),
 });
 const image = z.object({ url: text, width: number.optional(), height: number.optional() });
 const card = z.object({
-  url_ori: text,
+  url_ori: text.optional(),
   info: z
     .object({
       url_long: text.optional(),
@@ -117,6 +117,37 @@ const envelope = z.object({
     .optional(),
 });
 export const messageBody = envelope.extend({ source_msg: envelope.optional() });
+const issueSchema = z.enum(["core", "preview"]);
+export type RecordIssue = z.infer<typeof issueSchema>;
+const reasonSchema = z.enum(["offline", "unavailable", "unreadable", "oversize", "thumbnail"]);
+export type MediaReason = z.infer<typeof reasonSchema>;
+export const lossesSchema = z.object({
+  core: nonnegative,
+  preview: nonnegative,
+  skipped: nonnegative,
+  threads: nonnegative,
+  metadata: nonnegative,
+  offline: nonnegative,
+  unavailable: nonnegative,
+  unreadable: nonnegative,
+  oversize: nonnegative,
+  thumbnail: nonnegative,
+});
+export type Losses = z.infer<typeof lossesSchema>;
+export function emptyLosses(): Losses {
+  return {
+    core: 0,
+    preview: 0,
+    skipped: 0,
+    threads: 0,
+    metadata: 0,
+    offline: 0,
+    unavailable: 0,
+    unreadable: 0,
+    oversize: 0,
+    thumbnail: 0,
+  };
+}
 export const coverageSchema = z.object({
   original: nonnegative,
   thumbnail: nonnegative,
@@ -125,6 +156,8 @@ export const coverageSchema = z.object({
 export const attachmentSchema = z
   .object({
     slot: nonnegative,
+    identity: digest.optional(),
+    reason: reasonSchema.optional(),
     quality: z.enum(["original", "thumbnail", "missing"]),
     path: z
       .string()
@@ -150,6 +183,7 @@ export const recordSchema = z
     firstSeen: nonnegative,
     lastSeen: nonnegative,
     attachments: z.array(attachmentSchema).max(1024),
+    issues: z.array(issueSchema).max(2).optional(),
   })
   .refine(
     (r) =>
@@ -176,7 +210,11 @@ export const pageSchema = z.object({
 });
 export const manifestSchema = z.object({
   format: z.literal(FORMAT),
-  version: z.literal(VERSION),
+  version: z.union([z.literal(1), z.literal(VERSION)]),
+  losses: lossesSchema.optional(),
+  omissions: z
+    .array(z.object({ key: digest, reason: z.enum(["skipped", "threads", "metadata"]) }))
+    .optional(),
   account: z.string().regex(/^uid:\d{1,20}$/),
   exportedAt: z.string().datetime(),
   source: z.object({ platform: z.string().max(64), version: z.string().max(128) }),
