@@ -161,6 +161,21 @@ const MIGRATIONS: Migration[] = [
   );`,
   migrateQuoteSources,
   migrateOutgoingQuotes,
+  (db) => {
+    // Only published downloads live in downloaded_files. Existing rows keep both
+    // columns NULL; no filesystem observations are inferred during an upgrade.
+    const columns = db.prepare("pragma table_info(downloaded_files)").all();
+    for (const name of ["operation_id", "file_identity"]) {
+      if (!columns.some((column) => column.name === name)) {
+        db.exec(`alter table downloaded_files add column ${name} text`);
+      }
+    }
+    db.exec(`create table if not exists pending_downloads (
+      message_id text not null, attachment_url text not null,
+      operation_id text not null, file_identity text not null, local_path text not null,
+      primary key(message_id, attachment_url)
+    )`);
+  },
 ];
 
 export function resolveDatabasePath(): string {

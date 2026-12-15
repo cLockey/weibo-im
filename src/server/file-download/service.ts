@@ -1,4 +1,4 @@
-import { open, mkdir, unlink } from "node:fs/promises";
+import { open, mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -31,6 +31,8 @@ export interface SavedFile {
   filename: string;
   /** Server-only destination. Route responses deliberately omit it. */
   localPath: string;
+  /** Captured from the open handle, never by reopening the destination. */
+  identity: { dev: bigint; ino: bigint; birthtimeNs: bigint };
 }
 
 export const MAX_FILE_BYTES = 100 * 1024 * 1024;
@@ -289,15 +291,23 @@ export async function saveDownloadedFile(
     }
 
     try {
-      await handle.writeFile(file.bytes);
-      await handle.sync();
+      try {
+        await handle.writeFile(file.bytes);
+        await handle.sync();
+        const { dev, ino, birthtimeNs, size } = await handle.stat({ bigint: true });
+        if (size !== BigInt(file.bytes.byteLength)) throw new Error("Incomplete file write");
+        return {
+          byteLength: file.bytes.byteLength, filename, localPath: destination,
+          identity: { dev, ino, birthtimeNs },
+        };
+      } finally {
+        await handle.close();
+      }
     } catch {
-      await handle.close().catch(() => undefined);
-      await unlink(destination).catch(() => undefined);
-      throw new WeiboApiError("文件写入失败，请重试", 500, "FILE_SAVE_ERROR");
+      // Exclusive creation protects the handle, not the name. A replacement can arrive
+      // even between a successful identity check and unlink, so leave the path alone.
+      throw new WeiboApiError("写入失败，下载目录可能留有不完整文件，请重试", 500, "FILE_SAVE_ERROR");
     }
-    await handle.close();
-    return { byteLength: file.bytes.byteLength, filename, localPath: destination };
   }
 
   throw new WeiboApiError("下载文件夹中同名文件过多", 500, "FILE_SAVE_ERROR");

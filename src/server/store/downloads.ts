@@ -1,6 +1,10 @@
-import { getDatabase, runInTransaction } from "./db";
+import { lstatSync, type BigIntStats } from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
+import { fileIdentity } from "@/server/file-download/file-identity";
+import { getDatabase, resolveDatabasePath, runInTransaction } from "./db";
+import { storeGlobals } from "./globals";
 
-export interface DownloadedFileRecord {
+export type DownloadedFileRecord = {
   messageId: string;
   attachmentUrl: string;
   localPath: string;
@@ -8,73 +12,138 @@ export interface DownloadedFileRecord {
   byteLength: number;
   contentType: string;
   savedAt: number;
-}
+  operationId: string | null;
+  fileIdentity: string | null;
+};
 
-interface DownloadedFileRow {
-  message_id: string;
-  attachment_url: string;
-  local_path: string;
-  filename: string;
-  byte_length: number | bigint;
-  content_type: string;
-  saved_at: number | bigint;
-}
+export type NewDownload = DownloadedFileRecord & { operationId: string; fileIdentity: string };
 
-function fromRow(row: DownloadedFileRow): DownloadedFileRecord {
-  return {
-    messageId: row.message_id,
-    attachmentUrl: row.attachment_url,
-    localPath: row.local_path,
-    filename: row.filename,
-    byteLength: Number(row.byte_length),
-    contentType: row.content_type,
-    savedAt: Number(row.saved_at),
-  };
-}
-
-export function getDownloadedFile(
-  messageId: string,
-  attachmentUrl: string
+function readPublished(
+  db: DatabaseSync, messageId: string, attachmentUrl: string, owner?: string
 ): DownloadedFileRecord | null {
-  const row = getDatabase().prepare(`
-    select message_id, attachment_url, local_path, filename, byte_length, content_type, saved_at
-    from downloaded_files
-    where message_id = ? and attachment_url = ?
-  `).get(messageId, attachmentUrl) as DownloadedFileRow | undefined;
-  return row ? fromRow(row) : null;
+  const row = db.prepare(`
+    select message_id as messageId, attachment_url as attachmentUrl,
+      local_path as localPath, filename, byte_length as byteLength,
+      content_type as contentType, saved_at as savedAt,
+      operation_id as operationId, file_identity as fileIdentity
+    from downloaded_files left join backup_download_owners using(message_id, attachment_url)
+    where message_id = ? and attachment_url = ? and (? is null or account_id = ?)
+  `).get(messageId, attachmentUrl, owner ?? null, owner ?? null);
+  return (row as DownloadedFileRecord | undefined) ?? null;
 }
 
-export function upsertDownloadedFile(record: DownloadedFileRecord, owner?: string): void {
+function rejectionKey(record: DownloadedFileRecord): string {
+  // A paused backup can resume after a newer operation was rejected for the same URL.
+  return JSON.stringify([resolveDatabasePath(), record.messageId, record.attachmentUrl, record.operationId]);
+}
+
+function rejectReplacement(record: DownloadedFileRecord): void {
+  if (!record.operationId) return;
+  const rejected = storeGlobals().rejectedDownloadOperations ??= new Set();
+  const key = rejectionKey(record);
+  rejected.add(key);
+  try {
+    // Backups read through a separate, read-only WAL snapshot. Invalidate through
+    // the writer with an operation predicate, never through the snapshot itself.
+    deleteDownloadedFile(record);
+    rejected.delete(key);
+  } catch (error) {
+    // SQLITE_BUSY or SQLITE_LOCKED: keep rejecting this generation until a
+    // subsequent lookup can retire it, even if its old inode has returned.
+    const code = (error as { errcode?: number }).errcode;
+    if (code === undefined || ![5, 6].includes(code & 255)) throw error;
+  }
+}
+
+/** Recheck the open backup handle too: a swap can follow the initial path lookup. */
+export function matchesDownloadFile(record: DownloadedFileRecord, current: BigIntStats, invalidate = true): boolean {
+  if (!record.operationId || !record.fileIdentity) return false;
+  const identity = fileIdentity(current);
+  if (!current.isFile() || (identity !== null && identity !== record.fileIdentity)) {
+    if (invalidate) rejectReplacement(record);
+    return false;
+  }
+  return identity !== null && current.size === BigInt(record.byteLength);
+}
+
+function matchesRegistration(record: DownloadedFileRecord, invalidate = false): boolean {
+  if (record.operationId === null && record.fileIdentity === null) return true;
+  if (!record.operationId || !record.fileIdentity) return false;
+  if (storeGlobals().rejectedDownloadOperations?.has(rejectionKey(record))) {
+    if (invalidate) rejectReplacement(record);
+    return false;
+  }
+  let current;
+  try {
+    current = lstatSync(record.localPath, { bigint: true });
+  } catch {
+    return false;
+  }
+  return matchesDownloadFile(record, current, invalidate);
+}
+
+/** COMMIT cannot lock a directory entry. Even a published row needs its identity
+ * checked on every read, including other processes and read-only backup snapshots. */
+export function getDownloadedFile(
+  messageId: string, attachmentUrl: string, db = getDatabase(), owner?: string
+): DownloadedFileRecord | null {
+  const record = readPublished(db, messageId, attachmentUrl, owner);
+  if (!record) return null;
+  // A snapshot may still contain a registration already retired by a later read.
+  if (record.operationId && db !== getDatabase() &&
+      readPublished(getDatabase(), messageId, attachmentUrl, owner)?.operationId !== record.operationId) {
+    return null;
+  }
+  return matchesRegistration(record, true) ? record : null;
+}
+
+export function stageDownload(record: NewDownload): void {
   runInTransaction(() => {
     const db = getDatabase();
+    // Take the write lock before inspecting the previous registration. Supersede
+    // interrupted attempts, never a successful download from another process.
     db.prepare(`
-    insert into downloaded_files (
-      message_id, attachment_url, local_path, filename, byte_length, content_type, saved_at
-    ) values (?, ?, ?, ?, ?, ?, ?)
-    on conflict (message_id, attachment_url) do update set
-      local_path = excluded.local_path,
-      filename = excluded.filename,
-      byte_length = excluded.byte_length,
-      content_type = excluded.content_type,
-      saved_at = excluded.saved_at
-  `).run(
-      record.messageId,
-      record.attachmentUrl,
-      record.localPath,
-      record.filename,
-      record.byteLength,
-      record.contentType,
-      record.savedAt
-    );
-    db.prepare("delete from backup_download_owners where message_id=? and attachment_url=?")
-      .run(record.messageId, record.attachmentUrl);
-    if (owner) db.prepare("insert into backup_download_owners values (?,?,?)")
-      .run(record.messageId, record.attachmentUrl, owner);
+      insert into pending_downloads (message_id, attachment_url, operation_id, file_identity, local_path)
+      values (?, ?, ?, ?, ?)
+      on conflict (message_id, attachment_url) do update set
+        operation_id=excluded.operation_id, file_identity=excluded.file_identity, local_path=excluded.local_path
+    `).run(record.messageId, record.attachmentUrl, record.operationId, record.fileIdentity, record.localPath);
+    const existing = readPublished(db, record.messageId, record.attachmentUrl);
+    if (existing) {
+      if (matchesRegistration(existing)) throw new Error("Another download already succeeded");
+      deleteDownloadedFile(existing);
+    }
+    if (!matchesRegistration(record)) throw new Error("Download destination changed");
   });
 }
 
-export function deleteDownloadedFile(messageId: string, attachmentUrl: string): void {
+export function confirmDownload(record: NewDownload, owner?: string): void {
+  runInTransaction(() => {
+    const db = getDatabase();
+    const claimed = db.prepare(`
+      delete from pending_downloads where message_id=? and attachment_url=?
+        and operation_id=? and file_identity=? and local_path=?
+    `).run(record.messageId, record.attachmentUrl, record.operationId, record.fileIdentity, record.localPath);
+    if (!claimed.changes) throw new Error("Download attempt superseded");
+    db.prepare(`
+      insert into downloaded_files (
+        message_id, attachment_url, local_path, filename, byte_length, content_type,
+        saved_at, operation_id, file_identity
+      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      record.messageId, record.attachmentUrl, record.localPath, record.filename, record.byteLength,
+      record.contentType, record.savedAt, record.operationId, record.fileIdentity
+    );
+    if (owner) db.prepare("insert into backup_download_owners values (?,?,?)")
+      .run(record.messageId, record.attachmentUrl, owner);
+    if (!matchesRegistration(record)) throw new Error("Download destination changed");
+  });
+}
+
+/** Neither stale reads nor late failures may invalidate another operation. */
+export function deleteDownloadedFile(record: DownloadedFileRecord): void {
   getDatabase().prepare(`
-    delete from downloaded_files where message_id = ? and attachment_url = ?
-  `).run(messageId, attachmentUrl);
+    delete from downloaded_files where message_id=? and attachment_url=?
+      and operation_id is ? and local_path=? and saved_at=?
+  `).run(record.messageId, record.attachmentUrl, record.operationId, record.localPath, record.savedAt);
 }
