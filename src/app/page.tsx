@@ -2,6 +2,8 @@
 
 import React, { Activity, useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { FeedController } from "@/client/feed/controller";
+import { feedAuthors, type FeedSource } from "@/domain/agent/feed";
+import type { FeedAuthor } from "@/types/feed";
 import dynamic from "next/dynamic";
 import { IMFilterType, IMSettings, type WeiboMessage } from "@/types/im";
 import { DEFAULT_SETTINGS } from "@/client/im/notifications";
@@ -35,6 +37,7 @@ function toConversationKey(value: string | null): ConversationKey | null {
 export default function Home() {
   const [privacy, setPrivacy] = useState(readPrivacyMode);
   const [feedAccount, setFeedAccount] = useState("");
+  const [feedAuthor, setFeedAuthor] = useState<FeedAuthor | null>(null);
   const [filter, setFilter] = useState<IMFilterType>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [settings, setSettings] = useState<IMSettings>(DEFAULT_SETTINGS);
@@ -104,7 +107,14 @@ export default function Home() {
   const feedOpen = !!feedAccount && feedAccount === accountId;
   const feed = useMemo(() => new FeedController(accountId), [accountId]);
   useEffect(() => feed.start(), [feed]);
-  const { unread: feedUnread, loaded: feedLoaded } = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
+  const { unread: feedUnread, loaded: feedLoaded, group, posts } = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
+  if (!feedOpen && feedAuthor) setFeedAuthor(null);
+  const feedSource = useMemo<FeedSource | undefined>(() => {
+    if (!feedOpen) return;
+    const candidates = feedAuthors(posts, feedAuthor);
+    const current = feedAuthor ? { accountId, authors: [candidates[0]] } : { accountId, group };
+    return { current, group, candidates };
+  }, [feedOpen, accountId, posts, group, feedAuthor]);
   const handleTogglePrivacy = useCallback(() => {
     savePrivacyMode(!privacy);
     setPrivacy(!privacy);
@@ -222,6 +232,7 @@ export default function Home() {
       <WorkspacePanels
         key={accountId}
         contacts={contacts}
+        feed={feedSource}
         conversationKey={feedOpen ? null : agentConversationKey}
         conversationName={feedOpen ? null : selectedContact?.user.name ?? null}
         onOpenMessage={handleOpenAgentMessage}
@@ -255,6 +266,7 @@ export default function Home() {
       >
         {(feedOpen || feedLoaded) && (
           <FeedPane key={"feed:" + accountId} controller={feed} active={feedOpen} onClose={toggleFeed}
+            author={feedAuthor ?? undefined} onAuthor={setFeedAuthor}
             onLogin={handleLogin} loginPending={loginPending} />
         )}
         <Activity mode={feedOpen ? "hidden" : "visible"}>

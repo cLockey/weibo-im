@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { ArrowUpRight, Copy } from "lucide-react";
-import type { AgentConversationScope } from "@/client/agent/controller";
+import { feedLabel, type AgentScope } from "@/domain/agent/feed";
 import { externalPromptQuestion, formatExternalPrompt } from "@/client/agent/prompt";
 import { fetchAgentCli } from "@/client/agent/transport";
 import { usePrivacyMode } from "@/client/im/privacy";
@@ -19,13 +19,13 @@ interface PromptPreview {
 }
 
 interface HandoffDraft {
-  scope: AgentConversationScope;
+  scope: AgentScope;
   draft: string;
 }
 
 const EMPTY_PREVIEW: PromptPreview = { text: "", error: null, loading: false };
 
-export function AgentPromptDialog({ draft, scope }: { draft: string; scope: AgentConversationScope }) {
+export function AgentPromptDialog({ draft, scope }: HandoffDraft) {
   const privacy = usePrivacyMode();
   const [preview, setPreview] = useState(EMPTY_PREVIEW);
   const [handoff, setHandoff] = useState<HandoffDraft>({ scope, draft });
@@ -87,11 +87,11 @@ export function AgentPromptDialog({ draft, scope }: { draft: string; scope: Agen
           </DialogDescription>
         </DialogHeader>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md border border-border bg-card px-3 py-2 text-sm">
-          <dt className="text-muted-foreground">引用的聊天</dt>
+          <dt className="text-muted-foreground">{Array.isArray(handoff.scope) ? "引用的聊天" : "微博范围"}</dt>
           <dd className="break-words" data-testid="agent-handoff-scope">
-            {handoff.scope.map(({ key, name }, index) => privacy
+            {Array.isArray(handoff.scope) ? handoff.scope.map(({ key, name }, index) => privacy
               ? `${key.startsWith("group:") ? "群聊" : "私信"} ${index + 1}`
-              : name ?? key).join("、") || "未添加"}
+              : name ?? key).join("、") || "未添加" : feedLabel(handoff.scope, privacy)}
           </dd>
           <dt className="text-muted-foreground">问题</dt>
           <dd className="line-clamp-3 break-words" data-testid="agent-handoff-question">
@@ -109,7 +109,7 @@ export function AgentPromptDialog({ draft, scope }: { draft: string; scope: Agen
             ref={textarea}
             readOnly
             rows={privacy ? 3 : 10}
-            value={privacy ? "隐私模式已隐藏指令预览。复制的完整指令仍包含本机路径及所引用会话的标识。" : preview.text}
+            value={privacy ? "隐私模式已隐藏指令预览。复制的完整指令仍包含本机路径及所选范围的标识。" : preview.text}
             onCopy={privacy && copyStatus === "manual" ? (event) => {
               event.preventDefault();
               event.clipboardData.setData("text/plain", preview.text);

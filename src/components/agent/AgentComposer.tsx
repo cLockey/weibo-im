@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 
 interface AgentComposerProps {
+  feedPicker?: ReactNode;
   draft: string;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   contacts: WeiboContact[];
@@ -28,6 +29,7 @@ interface AgentComposerProps {
 }
 
 export function AgentComposer({
+  feedPicker,
   draft,
   inputRef,
   contacts,
@@ -54,6 +56,7 @@ export function AgentComposer({
   }) : [];
 
   function findMention(input: HTMLTextAreaElement) {
+    if (feedPicker) return;
     const end = input.selectionStart;
     const match = input.value.slice(0, end).match(/\$([^\s$]*)$/u);
     setMention(match && input.selectionEnd === end ? { start: end - match[0].length, end, query: match[1] } : null);
@@ -124,6 +127,7 @@ export function AgentComposer({
           </div>
         )}
         <div data-testid="agent-scope" className="flex flex-wrap gap-1 px-2 empty:hidden [&:not(:empty)]:pt-2">
+          {feedPicker}
           {references.map((ref, index) => {
             const label = privacy ? `${ref.key.startsWith("group:") ? "群聊" : "私信"} ${index + 1}` : ref.name ?? ref.key;
             return (
@@ -142,7 +146,7 @@ export function AgentComposer({
           readOnly={creating}
           aria-label="向 Agent 提问"
           data-testid="agent-composer-input"
-          placeholder="提个问题，输入 $ 添加群聊…"
+          placeholder={feedPicker ? "询问所选范围内的微博…" : "提个问题，输入 $ 添加群聊…"}
           aria-controls={mention ? listId : undefined}
           aria-activedescendant={mention && matches[highlight] ? `${listId}-${highlight}` : undefined}
           onBlur={() => setMention(null)}

@@ -149,6 +149,58 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("feed questions", () => {
+  const accountId = "uid:101";
+  const feed = { current: { accountId }, candidates: [{ id: "42", name: "小舟" }] };
+  const author = { accountId, authorIds: ["42"] };
+  const session = record("s1", { feed: author });
+
+  beforeEach(async () => {
+    controller.stop();
+    controller = new AgentController({ conversationKey: null, feed });
+    vi.mocked(transport.fetchSessions).mockResolvedValue([session, record("s2")]);
+    vi.mocked(transport.fetchSessionDetail).mockResolvedValue({ ok: true, session, configOptions: [], busy: false });
+    controller.start();
+    await settle();
+  });
+
+  it("binds only IDs at creation and keeps the same author on follow-up and retry", async () => {
+    const create = vi.spyOn(transport, "createSession").mockResolvedValue({ ok: true, session, configOptions: [], busy: false });
+    controller.setDraftScope({ accountId, authors: feed.candidates });
+    controller.updateDraft("总结观点");
+    await controller.submitDraft();
+    expect(create.mock.calls[0][0]).toEqual({ agentId: "claude", feed: author });
+    expect(vi.mocked(transport.sendPrompt).mock.calls[0][1]).toEqual({ text: "总结观点", feed: author });
+    controller.configure({ conversationKey: null, feed: { ...feed, current: { accountId, group: { id: "special", title: "特别关注" } } } });
+    controller.updateDraft("哪些观点有变化？");
+    vi.mocked(transport.sendPrompt).mockRejectedValueOnce(new Error("offline"));
+    await controller.submitDraft();
+    expect(controller.getSnapshot().view?.draft).toBe("哪些观点有变化？");
+    expect(controller.composerScope()).toEqual({ accountId, authors: feed.candidates });
+    await controller.submitDraft();
+    expect(vi.mocked(transport.sendPrompt).mock.calls[2][1]).toEqual({ text: "哪些观点有变化？", feed: author });
+  });
+
+  it("resumes a pending request after switching panels without locking or sending twice", async () => {
+    const pending = deferred<{ ok: true; turnId: string }>();
+    vi.mocked(transport.sendPrompt).mockImplementationOnce(() => pending.promise);
+    controller.selectSession("s1");
+    await settle();
+    controller.updateDraft("总结今天");
+    const sending = controller.submitDraft();
+    await settle();
+    expect(controller.getSnapshot().view?.sending).toBe(true);
+    controller.stop();
+    controller.start();
+    await settle();
+    pending.resolve({ ok: true, turnId: "late" });
+    await sending;
+    expect(controller.getSnapshot().view?.sending).toBe(false);
+    expect(controller.composerScope()).toEqual({ accountId, authors: feed.candidates });
+    expect(transport.sendPrompt).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("Agent model picker", () => {
   const detected: AgentDescriptor = { ...AGENTS[1], source: "detected", available: true, reason: null };
   const model: AcpConfigOption = {
@@ -703,7 +755,7 @@ describe("agent sidebar controller", () => {
 
     controller.configure({ conversationKey: "dm:202", conversationName: "Other chat" });
     controller.setDraftScope([{ key: "dm:202", name: "Other chat" }]);
-    expect(controller.composerScope()[0]?.key).toBe("group:101");
+    expect(controller.composerScope()).toMatchObject([{ key: "group:101" }]);
     late.resolve({
       ok: true,
       session: record("s3", { conversationKey: "group:101" }),
@@ -823,7 +875,7 @@ describe("agent sidebar controller", () => {
       ["error", "Change model and retry"],
     ]);
     expect(controller.getSnapshot().view).toMatchObject({ draft: "Retry this question with a different model", busy: false });
-    expect(controller.composerScope()[0]?.key).toBe("group:101");
+    expect(controller.composerScope()).toMatchObject([{ key: "group:101" }]);
   });
 
   it("exposes pending permission requests and removes them after the response", async () => {

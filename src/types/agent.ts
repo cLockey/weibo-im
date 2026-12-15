@@ -80,6 +80,8 @@ export interface AgentSessionRecord {
   effort: string | null;
   /** Last IM conversation injected into this session, or null before the first prompt. */
   conversationKey: ConversationKey | null;
+  /** Feed sessions keep the account and last selector, without post bodies or names. */
+  feed?: AgentFeedScope;
   promptCount: number;
   createdAt: number;
   updatedAt: number;
@@ -92,6 +94,7 @@ export interface AgentSessionsResponse {
 
 export interface CreateAgentSessionRequest {
   agentId: AgentId;
+  feed?: AgentFeedScope;
   model?: string;
   customModel?: boolean;
   effort?: string;
@@ -112,7 +115,16 @@ export interface ConversationReference {
   name: string | null;
 }
 
+/** Identifiers only. Omit both selectors for the account's full following feed. */
+export interface AgentFeedScope {
+  accountId: string;
+  groupId?: string;
+  authorIds?: string[];
+}
+
 export interface PromptRequest {
+  /** Explicit for each feed question, mutually exclusive with chat references. */
+  feed?: AgentFeedScope;
   /** Explicit references for this turn. An empty list clears the previous context. */
   conversationKeys?: ConversationKey[];
   text: string;

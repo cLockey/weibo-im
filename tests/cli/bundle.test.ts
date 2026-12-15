@@ -152,6 +152,9 @@ describe("packaged CLI bundle", () => {
   it("reads data over loopback and exits 0", async () => {
     server = await startMockServer({
       "/api/weibo/contacts": { json: makeContactsResponse([]) },
+      "/api/weibo/feed": {
+        json: { ok: true, accountId: "uid:5566", group: { id: "special", title: "特别关注" }, posts: [], nextCursor: null },
+      },
       "/api/weibo/messages": {
         json: makeMessagesResponse([makeMessage({ id: "1", text: "from the bundle" })]),
       },
@@ -164,6 +167,10 @@ describe("packaged CLI bundle", () => {
     const messages = await runBundle(["messages", "group:123", "--server", server.url]);
     expect(messages.code).toBe(0);
     expect(JSON.parse(messages.stdout).messages[0].text).toBe("from the bundle");
+
+    const feed = await runBundle(["feed", "--account", "uid:5566", "--group", "special", "--server", server.url]);
+    expect(feed.code).toBe(0);
+    expect(JSON.parse(feed.stdout)).toMatchObject({ group: { id: "special" }, count: 0, truncated: false });
 
     await server.close();
     server = null;

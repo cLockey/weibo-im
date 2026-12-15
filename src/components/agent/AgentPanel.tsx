@@ -2,12 +2,14 @@
 
 import type { WeiboContact } from "@/types/im";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import {
   AlertCircle, Bot, History, PanelRightClose, PanelRightOpen, Plus, RefreshCw, ShieldAlert,
 } from "lucide-react";
-import { useAgentController } from "@/client/agent/useAgentController";
+import type { useAgentController } from "@/client/agent/useAgentController";
+import { feedIdentifiers, sameFeed, type FeedSource } from "@/domain/agent/feed";
+import { FeedScopePicker } from "./FeedScopePicker";
 import { AgentComposer } from "@/components/agent/AgentComposer";
 import type { OpenAgentMessage } from "@/components/agent/AgentMarkdown";
 import { AgentOptions } from "@/components/agent/AgentOptions";
@@ -26,6 +28,9 @@ const AgentTranscript = dynamic(
 );
 
 interface AgentPanelProps {
+  agent: ReturnType<typeof useAgentController>;
+  feed?: FeedSource;
+  askRequest: number;
   contacts: WeiboContact[];
   open: boolean;
   onToggle: () => void;
@@ -59,12 +64,21 @@ const QUICK_PROMPTS = [
   { label: "查找消息", prompt: "帮我找这段聊天里关于「」的消息。" },
 ];
 
+const FEED_PROMPTS = [
+  { label: "总结今天", prompt: "请按话题总结今天的微博，列出主要观点，并附上原微博链接。" },
+  { label: "查找话题", prompt: "今天谁讨论了「」？请归纳不同观点并附上原微博链接。" },
+  { label: "近一周观点", prompt: "请按博主汇总最近 7 天的主要观点，比较共识和分歧，并附上原微博链接。" },
+  { label: "近一个月变化", prompt: "最近 30 天，关于「」的观点有哪些变化？请按时间梳理，区分博主本人的观点和转发内容，并附上原微博链接。" },
+];
+
 function EmptyAgentPanel({
   scoped,
+  feed,
   creating,
   onPrompt,
 }: {
   scoped: boolean;
+  feed: boolean;
   creating: boolean;
   onPrompt(prompt: string): void;
 }) {
@@ -76,17 +90,20 @@ function EmptyAgentPanel({
         </div>
         <div>
           <h2 className="text-base font-semibold text-foreground">
-            {scoped ? "想了解这段聊天的什么？" : "想查看哪些私信？"}
+            {feed ? "想了解哪些微博？" : scoped ? "想了解这段聊天的什么？" : "想查看哪些私信？"}
           </h2>
-          {!scoped && <p className="mt-1 text-xs leading-relaxed text-muted-foreground">选中一段聊天，或直接说出你想查看的范围。</p>}
+          {feed ? (
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">默认查看当前动态。点输入框上方的范围，可选多位博主一起比较。</p>
+          ) : !scoped && <p className="mt-1 text-xs leading-relaxed text-muted-foreground">选中一段聊天，或直接说出你想查看的范围。</p>}
         </div>
-        {scoped && (
+        {(scoped || feed) && (
           <div className="flex flex-wrap gap-1.5">
-            {QUICK_PROMPTS.map(({ label, prompt }) => (
+            {(feed ? FEED_PROMPTS : QUICK_PROMPTS).map(({ label, prompt }) => (
               <Button key={label} type="button" variant="outline" size="xs" disabled={creating} onClick={() => onPrompt(prompt)}>{label}</Button>
             ))}
           </div>
         )}
+        {feed && <p className="text-xs leading-relaxed text-muted-foreground">发送后，Agent 可按需读取微博内容。在线模型可能将内容发送给服务商。</p>}
       </div>
     </div>
   );
@@ -134,11 +151,15 @@ function PermissionRequests({
   );
 }
 
-export function AgentPanel({ contacts, open, onToggle, conversationKey, conversationName, onOpenMessage }: AgentPanelProps) {
-  const { controller, snapshot } = useAgentController({ conversationKey, conversationName, enabled: open });
+export function AgentPanel({ agent, feed, askRequest, contacts, open, onToggle, conversationKey, conversationName, onOpenMessage }: AgentPanelProps) {
+  const { controller, snapshot } = agent;
   const [historyOpen, setHistoryOpen] = useState(false);
   const [allHistory, setAllHistory] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const focusRequested = !!feed && open && askRequest > 0;
+  useEffect(() => {
+    if (focusRequested) input.current?.focus();
+  }, [focusRequested, askRequest]);
 
   if (!open) {
     return (
@@ -151,7 +172,7 @@ export function AgentPanel({ contacts, open, onToggle, conversationKey, conversa
     );
   }
 
-  const current = conversationKey ? [{ key: conversationKey, name: conversationName }] : [];
+  const current = feed?.current ?? (conversationKey ? [{ key: conversationKey, name: conversationName }] : []);
   const scope = controller.composerScope(current);
   const view = snapshot.composing ? null : snapshot.view;
   const draft = view ? view.draft : snapshot.newDraft;
@@ -163,9 +184,9 @@ export function AgentPanel({ contacts, open, onToggle, conversationKey, conversa
     : Boolean(selectedAgent?.available) && !snapshot.catalogLoading && !draftConfigUnavailable && !waitingForPinnedEffort;
   const running = Boolean(view?.busy || view?.sending);
   const error = view?.sendError ?? view?.configError ?? snapshot.createError ?? snapshot.agentsError;
-  const shownSessions = allHistory
-    ? snapshot.sessions
-    : snapshot.sessions.filter((session) => session.conversationKey === conversationKey);
+  const target = Array.isArray(scope) ? null : feedIdentifiers(scope);
+  const shownSessions = allHistory ? snapshot.sessions : snapshot.sessions.filter(session =>
+    target ? session.feed && sameFeed(session.feed, target) : session.conversationKey === conversationKey);
 
   const newConversation = () => {
     setHistoryOpen(false);
@@ -203,7 +224,7 @@ export function AgentPanel({ contacts, open, onToggle, conversationKey, conversa
             <h2 className="text-xs font-semibold">历史对话</h2>
             <div className="flex items-center gap-1">
               <Button type="button" size="xs" variant={allHistory ? "ghost" : "secondary"}
-                aria-pressed={!allHistory} onClick={() => setAllHistory(false)}>当前会话</Button>
+                aria-pressed={!allHistory} onClick={() => setAllHistory(false)}>{feed ? "当前范围" : "当前会话"}</Button>
               <Button type="button" size="xs" variant={allHistory ? "secondary" : "ghost"}
                 aria-pressed={allHistory} onClick={() => setAllHistory(true)}>全部</Button>
             </div>
@@ -236,7 +257,7 @@ export function AgentPanel({ contacts, open, onToggle, conversationKey, conversa
           )}
         </>
       ) : (
-        <EmptyAgentPanel scoped={scope.length > 0} creating={snapshot.creating} onPrompt={(prompt) => {
+        <EmptyAgentPanel feed={!!feed} scoped={Array.isArray(scope) && scope.length > 0} creating={snapshot.creating} onPrompt={(prompt) => {
           controller.updateDraft(prompt);
           input.current?.focus();
           const insertion = prompt.indexOf("」");
@@ -249,7 +270,10 @@ export function AgentPanel({ contacts, open, onToggle, conversationKey, conversa
           draft={draft}
           inputRef={input}
           contacts={contacts}
-          references={scope}
+          references={Array.isArray(scope) ? scope : []}
+          feedPicker={feed && !Array.isArray(scope) && (
+            <FeedScopePicker target={scope} source={feed} disabled={snapshot.creating} onChange={controller.setDraftScope} />
+          )}
           onReferencesChange={controller.setDraftScope}
           canSend={canSend && !snapshot.creating}
           creating={snapshot.creating}

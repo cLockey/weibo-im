@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, CircleAlert, ExternalLink, Newspaper, RefreshCw } from "lucide-react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, CircleAlert, ExternalLink, Newspaper, RefreshCw } from "lucide-react";
+import { AskFeedAgent } from "@/client/agent/ask-feed";
 import { FeedController } from "@/client/feed/controller";
 import { usePrivacyMode } from "@/client/im/privacy";
 import { Button } from "@/components/ui/button";
@@ -12,6 +13,8 @@ import { FeedCard } from "./FeedCard";
 import { FeedGroups } from "./FeedGroups";
 
 interface FeedPaneProps {
+  author?: FeedAuthor;
+  onAuthor: (author: FeedAuthor | null) => void;
   controller: FeedController;
   active: boolean;
   onClose: () => void;
@@ -20,23 +23,17 @@ interface FeedPaneProps {
 }
 
 export default function FeedPane(props: FeedPaneProps) {
-  const [author, setAuthor] = useState<FeedAuthor | null>(null);
+  const { author } = props;
   useOpenFeed(props.controller, props.active);
-  if (author && !props.active) setAuthor(null);
   return (
     <>
-      <FeedList {...props} active={props.active && !author} onAuthor={setAuthor} />
-      {author && <AuthorFeed {...props} key={author.id} author={author} onAuthor={setAuthor} onClose={() => setAuthor(null)} />}
+      <FeedList {...props} author={undefined} active={props.active && !author} />
+      {author && <AuthorFeed {...props} key={author.id} author={author} onClose={() => props.onAuthor(null)} />}
     </>
   );
 }
 
-interface ListProps extends FeedPaneProps {
-  author?: FeedAuthor;
-  onAuthor: (author: FeedAuthor) => void;
-}
-
-function AuthorFeed(props: ListProps & { author: FeedAuthor }) {
+function AuthorFeed(props: FeedPaneProps & { author: FeedAuthor }) {
   const [controller] = useState(() => new FeedController(props.controller.accountId, props.author.id));
   useEffect(() => controller.start(), [controller]);
   useOpenFeed(controller, props.active);
@@ -57,8 +54,9 @@ function useOpenFeed(controller: FeedController, active: boolean) {
 
 const PULL_THRESHOLD = 64;
 
-function FeedList({ controller, author, active, onClose, onAuthor, onLogin, loginPending }: ListProps) {
+function FeedList({ controller, author, active, onClose, onAuthor, onLogin, loginPending }: FeedPaneProps) {
   const privacy = usePrivacyMode();
+  const askAgent = useContext(AskFeedAgent);
   const { posts, group, unread, error, nextCursor, loading, loaded, revision } =
     useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const scroller = useRef<HTMLDivElement>(null);
@@ -87,8 +85,14 @@ function FeedList({ controller, author, active, onClose, onAuthor, onLogin, logi
         {!author && <FeedGroups accountId={controller.accountId} group={group} select={controller.selectGroup} />}
         <Button size="sm" variant="ghost" className="ms-auto px-1.5 text-muted-foreground" onClick={controller.refresh}
           title="刷新动态" aria-label="刷新动态" disabled={refreshing}>
-          <RefreshCw className={refreshing ? "animate-spin" : undefined} /><span className="hidden @min-[420px]:inline">刷新</span>
+          <RefreshCw className={refreshing ? "animate-spin" : undefined} /><span className="hidden @min-[560px]:inline">刷新</span>
         </Button>
+        {askAgent && active && (
+          <Button size="sm" variant="secondary" className="bg-accent px-1.5 text-accent-foreground hover:bg-accent/80"
+            title="问 Agent" aria-label="问 Agent" data-testid="feed-ask-agent" onClick={askAgent}>
+            <Bot /><span className="hidden @min-[480px]:inline">问 Agent</span>
+          </Button>
+        )}
       </header>
       {unread && !refreshing && <Button size="sm" variant="ghost" className="rounded-none border-b border-border bg-accent text-accent-foreground"
         onClick={controller.refresh}><ArrowUp />有新微博</Button>}

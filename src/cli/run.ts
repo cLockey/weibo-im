@@ -1,4 +1,5 @@
 import { runContacts } from "./commands/contacts";
+import { runFeed } from "./commands/feed";
 import { runImage } from "./commands/image";
 import { runMessages } from "./commands/messages";
 import { runSearch } from "./commands/search";
@@ -17,6 +18,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   search: runSearch,
   watch: runWatch,
   image: runImage,
+  feed: runFeed,
 };
 
 export const COMMAND_NAMES = Object.keys(COMMANDS);

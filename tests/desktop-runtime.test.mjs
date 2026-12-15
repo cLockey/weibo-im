@@ -184,6 +184,10 @@ test("payload ships the CLI bundle and its shim, runnable by the bundled Node (A
   });
   assert.equal(shim.status, 0, shim.stderr);
   assert.equal(shim.stdout, bundle.stdout);
+  const feed = runBundledNode([path.join(cli, "cli.cjs"), "--server", origin, "feed", "--account", "uid:101", "--group", "special", "--days", "7"]);
+  assert.equal(feed.status, 4, feed.stderr);
+  assert.match(feed.stderr, /SESSION_MISSING/);
+  assert.match(readFileSync(path.join(directory, "server/resources/agent-workspace/AGENTS.md"), "utf8"), /weibo-im feed --account/);
 });
 
 test("the distributed runtime contains no Agent provider packages or executables", () => {
@@ -290,7 +294,7 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
     const browser = await browserType.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1080, height: 720 } });
-      const accountId = "desktop-feed-fixture";
+      const accountId = "uid:101";
       const now = Date.now();
       const post = (id, name, text, minutes) => ({
         id, createdAt: now - minutes * 60_000, text, longText: false, url: "https://weibo.com/detail/" + id,
@@ -313,6 +317,10 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
       } }));
       const special = { id: "special", title: "特别关注" };
       const custom = { id: "123", title: "旅行" };
+      await page.route("**/api/agent/agents*", route => route.fulfill({ json: { ok: true, agents: [
+        { id: "codex", name: "Codex", available: true, configOptions: [] },
+      ] } }));
+      await page.route("**/api/agent/sessions", route => route.fulfill({ json: { ok: true, sessions: [] } }));
       await page.route("**/api/weibo/feed/groups?*", route =>
         route.fulfill({ json: { ok: true, accountId, groups: [custom] } }));
       await page.route("**/api/weibo/feed?*", route => {
@@ -334,10 +342,23 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
       await expect(specialTab).toHaveAttribute("aria-pressed", "true");
       await expect(page.getByRole("article")).toHaveCount(2);
       await page.screenshot({ path: `artifacts/desktop-special-${engine.toLowerCase()}.png` });
+      await page.setViewportSize({ width: 1340, height: 780 });
+      await page.getByTestId("feed-ask-agent").click();
+      await expect(page.getByTestId("agent-feed-scope")).toContainText("特别关注");
+      await expect(page.getByTestId("agent-select")).toContainText("Codex");
+      await page.getByRole("button", { name: "总结今天" }).click();
+      await expect(page.getByTestId("agent-composer-input")).toHaveValue(/今天/);
+      await page.screenshot({ path: `artifacts/desktop-feed-agent-${engine.toLowerCase()}.png` });
+      await page.getByTestId("agent-copy-prompt").click();
+      await expect(page.getByTestId("agent-prompt-text")).toHaveValue(/feed --account uid:101 --group special --json/);
+      await page.keyboard.press("Escape");
+      await page.getByTestId("agent-composer-input").fill("");
       await page.setViewportSize({ width: 840, height: 560 });
       await page.getByRole("button", { name: "我的分组" }).click();
       await page.getByRole("menuitem", { name: custom.title }).click();
       await expect(page.getByRole("article")).toHaveCount(1);
+      await expect(page.getByTestId("agent-feed-scope")).toContainText(custom.title);
+      assert.equal(await page.getByTestId("agent-panel").evaluate(el => el.scrollWidth <= el.clientWidth), true);
       const header = page.locator("header").filter({ has: specialTab });
       assert.equal(await header.evaluate(el => el.scrollWidth <= el.clientWidth), true);
       const scroll = page.getByTestId("feed-scroll");

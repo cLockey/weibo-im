@@ -167,6 +167,12 @@ const MIGRATIONS: Migration[] = [
       database.exec("alter table agent_sessions add column custom_model integer not null default 0");
     }
   },
+  (database) => {
+    const columns = database.prepare("pragma table_info(agent_sessions)").all();
+    if (columns.length && !columns.some(column => column.name === "feed_scope")) {
+      database.exec("alter table agent_sessions add column feed_scope text");
+    }
+  },
 ];
 
 export function resolveDatabasePath(): string {

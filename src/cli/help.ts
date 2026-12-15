@@ -28,6 +28,7 @@ Commands:
   search <query>          Substring search over locally stored history
   watch <key>             Stream newly arrived messages as NDJSON
   image <fid|url>         Download an image attachment through the app image proxy
+  feed --account <id>     Read following, group or author posts and expand long text
 
 Run "weibo-im <command> --help" for the options of a single command.
 
@@ -40,7 +41,7 @@ Conversation keys:
 Output:
   JSON when stdout is not a TTY or when --json is given, an aligned table otherwise.
   "watch" always writes NDJSON, one JSON object per line.
-  Timestamps are unix seconds; tables render them as UTC.
+  Tables use UTC. Feed timestamps use ISO 8601 and chat timestamps use Unix seconds.
 
 Server discovery, in order:
   1. --server <url>
@@ -111,6 +112,34 @@ Options:
   --all                   keep following nextCursor backwards until the conversation
                           starts or --max-pages is reached
   --max-pages <n>         page budget for --all, 1 to 500, default 20
+
+${COMMON_OPTIONS}
+
+${EXIT_STATUS}
+`;
+
+export const FEED_USAGE =
+  "Usage: weibo-im feed --account uid:<id> [--group special|<id> | --uid <id>] [--days N] [--search <text>] [--before <cursor>] [--max-pages N]\n" +
+  "       weibo-im feed --account uid:<id> --longtext <post-id>";
+
+export const FEED_HELP = `Read the signed-in account's live following feed, newest posts first.
+
+${FEED_USAGE}
+
+Options:
+  --account <id>          required account reference from this turn, e.g. uid:123
+  --group <id>            special for 特别关注 or a numeric custom group ID
+  --uid <id>              one author's profile, mutually exclusive with --group
+  --days <n>              include today and the preceding n-1 local calendar days (1 to 31)
+  --search <text>         case-insensitive substring in fetched post or repost text
+  --before <cursor>       continue the same query using its previous nextCursor
+  --max-pages <n>         1 to 20, default 4 with --days and 1 otherwise
+  --longtext <post-id>    read one full text by ID instead of a timeline
+
+Only posts visible to this account are available. JSON includes source URLs and ISO
+timestamps. If truncated is true, coverage is partial. Continue with nextCursor
+when available and deduplicate repeated IDs. Search only covers returned text,
+which can be a preview when longText is true.
 
 ${COMMON_OPTIONS}
 

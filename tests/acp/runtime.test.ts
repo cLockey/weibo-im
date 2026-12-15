@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { discoverLocalAgents } from "@/server/acp/local-agents";
+import { stripInjectedContext } from "@/client/agent/transcript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   answerSessionPermission,
@@ -13,6 +14,7 @@ import {
   getLiveProcess,
   getSessionDetail,
   listAgents,
+  parsePromptBody,
   promptSession,
   runSubscription,
   setSessionConfig,
@@ -410,6 +412,47 @@ describe("ACP runtime against the fake agent", () => {
     const detached = await sink.waitFor((event) => isAgentChunk(event) && updateText(event)?.endsWith("detached") === true);
     expect(updateText(detached)).toContain('<weibo-im-context scope="none" />');
     expect(getAgentSession(session.id)).toMatchObject({ conversationKey: null, promptCount: 5 });
+  });
+
+  it("records the latest feed scope and only replays it for its account", async () => {
+    harness = setupAcpHarness();
+    process.env.WEIBO_COOKIE = "fake-test-only";
+    process.env.WEIBO_ACCOUNT_ID = "9001";
+    const accountId = "uid:9001";
+    const { session } = await createSession({ agentId: "custom-claude", feed: { accountId } });
+    const stale = promptSession(session.id, { text: "wrong account", feed: { accountId } });
+    process.env.WEIBO_ACCOUNT_ID = "9002";
+    await expect(stale).rejects.toMatchObject({ errorCode: "ACCOUNT_MISMATCH" });
+    expect(getAgentSession(session.id)?.promptCount).toBe(0);
+    process.env.WEIBO_ACCOUNT_ID = "9001";
+
+    const sink = createMemorySink();
+    await runSubscription(session.id, sink.sink);
+    for (const [selectors, flags] of [
+      [{}, [""]],
+      [{ groupId: "special" }, [" --group special"]],
+      [{ groupId: "345" }, [" --group 345"]],
+      [{ authorIds: ["41", "42", "41"] }, [" --uid 41", " --uid 42"]],
+    ] as const) {
+      const text = "帮我总结一下\n\n请附上原文";
+      const input = parsePromptBody({ text, feed: { accountId, ...selectors } });
+      const { turnId } = await promptSession(session.id, input);
+      const event = await sink.waitFor(event => event.type === "update" && event.turnId === turnId && isAgentChunk(event));
+      const sent = updateText(event)!.slice("echo: ".length);
+      expect(sent).toContain('<weibo-im-context scope="feed" />');
+      expect(sent.split("\n").filter(line => line.startsWith("weibo-im feed "))).toEqual(
+        flags.map(flag => `weibo-im feed --account uid:9001${flag} --json`)
+      );
+      expect(sent).not.toMatch(/dm:123|weibo-im messages|fake-test-only/);
+      expect(stripInjectedContext(sent)).toBe(text);
+      expect(getAgentSession(session.id)).toMatchObject({ conversationKey: null, title: "帮我总结一下", feed: input.feed });
+      await sink.waitFor(event => event.type === "turn_end" && event.turnId === turnId);
+    }
+    process.env.WEIBO_ACCOUNT_ID = "9002";
+    const denied = createMemorySink();
+    await runSubscription(session.id, denied.sink);
+    expect(denied.sink.closed).toBe(true);
+    expect(denied.events).toEqual([expect.objectContaining({ type: "session_error", code: "SESSION_NOT_FOUND" })]);
   });
 
   it("answers permission requests raised after a cancel with cancelled", async () => {

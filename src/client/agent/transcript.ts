@@ -1,5 +1,5 @@
 import type { AcpSessionUpdate, AgentSessionEvent } from "@/types/agent";
-import type { ConversationReference } from "@/types/agent";
+import type { AgentScope } from "@/domain/agent/feed";
 
 /**
  * Pure reduction of the session event stream into renderable entries.
@@ -64,7 +64,7 @@ export interface PendingPrompt {
   /** Turn id from `PromptResponse`, null until the prompt round trip answers. */
   turnId: string | null;
   text: string;
-  scope?: ConversationReference[];
+  scope?: AgentScope;
   /** Where the echo belongs among the log-derived entries while its turn is still unknown. */
   anchor: number;
 }
@@ -327,13 +327,14 @@ function reduceUpdate(
 }
 
 /**
- * The context prefix the server injects on the first prompt of a session is protocol, not
- * conversation; hide it so the transcript shows what the user typed.
+ * Hide the server's per-turn context so replay shows exactly what the user typed.
  */
-const CONTEXT_PREFIX = /^(?:<weibo-im-context\b[^>]*\/>\n(?:Fetch messages with [^\n]*\n(?:Cite source messages[^\n]*\n)?|Use no previously bound Weibo conversation unless requested\.\n))+/;
+const CONTEXT_PREFIX = /^(?:<weibo-im-context\b[^>]*\/>\n(?:Fetch messages with [^\n]*\n(?:Cite source messages[^\n]*\n)?|Use no previously bound Weibo conversation(?: or feed)? unless requested\.\n))+/;
+const FEED_CONTEXT_PREFIX = /^<weibo-im-context scope="feed" \/>\r?\nweibo-im feed [\s\S]*?\r?\n\r?\n/;
 
 export function stripInjectedContext(text: string): string {
-  return text.replace(CONTEXT_PREFIX, "");
+  const feed = FEED_CONTEXT_PREFIX.exec(text);
+  return feed ? text.slice(feed[0].length) : text.replace(CONTEXT_PREFIX, "");
 }
 
 /**

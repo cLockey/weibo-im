@@ -1,6 +1,7 @@
 import * as transport from "@/client/agent/transport";
 import { readModelPreferences, saveModelPreferences } from "./model-preferences";
 import { customCodexEffort, isCustomModelId } from "@/domain/agent/model";
+import { feedIdentifiers, restoreFeedTarget, type AgentScope, type FeedSource } from "@/domain/agent/feed";
 import {
   emptyTranscript,
   mergePendingPrompts,
@@ -14,7 +15,6 @@ import {
 import type {
   AcpConfigOption,
   AgentDescriptor,
-  ConversationReference,
   AgentId,
   AgentSessionEvent,
   AgentSessionRecord,
@@ -40,8 +40,6 @@ export type SessionPhase =
   /** The session cannot be loaded at all; the panel offers a new one instead. */
   | "unavailable";
 
-export type AgentConversationScope = ConversationReference[];
-
 export type AgentPermissionRequest = Extract<AgentSessionEvent, { type: "permission_request" }>;
 
 export interface AgentSessionView {
@@ -62,7 +60,7 @@ export interface AgentSessionView {
   sending: boolean;
   sendError: string | null;
   draft: string;
-  draftScope: AgentConversationScope | null;
+  draftScope: AgentScope | null;
   permissions: AgentPermissionRequest[];
   permissionError: string | null;
 }
@@ -102,13 +100,14 @@ export interface AgentSnapshot {
   draftSession: AgentDraftSession;
   draftModelOptions: DraftModelOptions | null;
   newDraft: string;
-  newDraftScope: AgentConversationScope | null;
+  newDraftScope: AgentScope | null;
   view: AgentSessionView | null;
 }
 
 export interface AgentControllerOptions {
   conversationKey: ConversationKey | null;
   conversationName?: string | null;
+  feed?: FeedSource;
 }
 
 type RequestKind = "detail" | "prompt" | "cancel" | "config" | "delete";
@@ -325,7 +324,7 @@ export class AgentController {
     }
     this.running = true;
     if (this.options.conversationKey && !this.snapshot.newDraftScope && !this.snapshot.view) {
-      this.publish({ newDraftScope: this.currentConversationScope() });
+      this.publish({ newDraftScope: this.currentScope() });
     }
     void this.refreshAgents(false);
     void this.refreshSessions();
@@ -345,7 +344,10 @@ export class AgentController {
     this.sessionsRequest?.abort();
     this.createRequest?.abort();
     this.draftOptionsRequest?.abort();
-    this.publish({ creating: false, catalogLoading: false, draftModelOptions: null });
+    // A suspended panel keeps its drafts, but aborted requests can no longer clear these flags.
+    const view = this.snapshot.view;
+    this.publish({ creating: false, catalogLoading: false, draftModelOptions: null,
+      ...(view && { view: { ...view, sending: false, configPending: null } }) });
   };
 
   // --- Agents and session index -----------------------------------------------------------
@@ -387,10 +389,12 @@ export class AgentController {
     this.sessionsRequest = request;
     this.publish({ sessionsLoading: true, sessionsError: null });
     try {
-      const sessions = await transport.fetchSessions({ signal: request.signal });
+      const records = await transport.fetchSessions({ signal: request.signal });
       if (!this.running || this.sessionsRequest !== request) {
         return;
       }
+      const feed = this.options.feed;
+      const sessions = records.filter(record => feed ? record.feed?.accountId === feed.current.accountId : !record.feed);
       this.publish({ sessions, sessionsLoading: false, sessionsError: null });
       // A session the server dropped (never prompted, or closed elsewhere) must not stay selected.
       const selected = this.snapshot.selectedId;
@@ -428,6 +432,7 @@ export class AgentController {
     this.resetStreamBudget();
     const record = this.snapshot.sessions.find((session) => session.id === sessionId) ?? null;
     const view = emptyView(sessionId, record);
+    if (record?.feed && this.options.feed) view.draftScope = restoreFeedTarget(record.feed, this.options.feed);
     this.publish({
       selectedId: sessionId,
       composing: false,
@@ -444,7 +449,8 @@ export class AgentController {
   }
 
   openComposer = () => {
-    this.publish({ composing: true, createError: null, newDraftScope: this.snapshot.newDraftScope ?? this.currentConversationScope() });
+    this.publish({ composing: true, createError: null,
+      newDraftScope: this.snapshot.newDraftScope ?? (this.options.feed ? null : this.currentScope()) });
     if (this.snapshot.agents.length === 0 && !this.snapshot.agentsLoading) {
       void this.refreshAgents(false);
     }
@@ -582,7 +588,7 @@ export class AgentController {
           model: draft.model ?? undefined,
           ...(draft.customModel ? { customModel: true } : {}),
           effort: draft.effort ?? undefined,
-          conversationKey: scope[0]?.key,
+          ...(Array.isArray(scope) ? { conversationKey: scope[0]?.key } : { feed: feedIdentifiers(scope) }),
         },
         { signal: request.signal }
       );
@@ -978,16 +984,16 @@ export class AgentController {
 
   // --- Composing --------------------------------------------------------------------------
 
-  currentConversationScope = (): AgentConversationScope => this.options.conversationKey
+  private currentScope = (): AgentScope => this.options.feed?.current ?? (this.options.conversationKey
     ? [{ key: this.options.conversationKey, name: this.options.conversationName ?? null }]
-    : [];
+    : []);
 
-  composerScope = (current = this.currentConversationScope()): AgentConversationScope => {
+  composerScope = (current = this.currentScope()): AgentScope => {
     const { composing, view, newDraftScope } = this.snapshot;
     return (composing || !view ? newDraftScope : view.draftScope) ?? current;
   };
 
-  private updateSessionDraft(sessionId: string, draft: string, draftScope: AgentConversationScope | null) {
+  private updateSessionDraft(sessionId: string, draft: string, draftScope: AgentScope | null) {
     if (draft || draftScope) {
       this.sessionDrafts.set(sessionId, { draft, draftScope });
     } else {
@@ -1008,7 +1014,8 @@ export class AgentController {
 
   updateDraft = (draft: string) => {
     const { composing, view } = this.snapshot;
-    const scope = this.composerScope();
+    // Keep an unfinished question bound to its original feed, even when browsing elsewhere.
+    const scope = !draft && this.options.feed && (composing || !view) ? null : this.composerScope();
     if (composing || !view) {
       this.publish({ newDraft: draft, newDraftScope: scope, createError: null });
       return;
@@ -1016,7 +1023,7 @@ export class AgentController {
     this.updateSessionDraft(view.sessionId, draft, scope);
   };
 
-  setDraftScope = (scope: AgentConversationScope) => {
+  setDraftScope = (scope: AgentScope | null) => {
     if (this.snapshot.creating) return;
     const { composing, view } = this.snapshot;
     if (composing || !view) {
@@ -1080,6 +1087,7 @@ export class AgentController {
     // This user-visible echo includes all live events reduced before the click, so it also
     // supersedes any queued transcript-only publication.
     this.cancelTranscriptPublication();
+    // A follow-up stays on the same feed until the reader explicitly picks a different source.
     this.sessionDrafts.set(sessionId, { draft: "", draftScope: scope });
     this.patchView(sessionId, {
       sending: true,
@@ -1091,7 +1099,7 @@ export class AgentController {
     try {
       const accepted = await transport.sendPrompt(
         sessionId,
-        { text, conversationKeys: scope.map(({ key }) => key) },
+        Array.isArray(scope) ? { text, conversationKeys: scope.map(({ key }) => key) } : { text, feed: feedIdentifiers(scope) },
         { signal: request.signal }
       );
       if (!current()) {
@@ -1109,7 +1117,9 @@ export class AgentController {
       this.patchView(sessionId, {
         sending: false,
         entries: this.entriesFor(sessionId),
-        ...(record ? { record: { ...record, conversationKey: scope[0]?.key ?? null } } : {}),
+        ...(record ? { record: Array.isArray(scope)
+          ? { ...record, conversationKey: scope[0]?.key ?? null }
+          : { ...record, feed: feedIdentifiers(scope) } } : {}),
       });
     } catch (error: unknown) {
       if (isAbort(error) || !current()) {
