@@ -16,6 +16,7 @@ import { MessageImageAccount, MessageImagesVisible, messageImageUrl } from "@/cl
 import { DownloadScope, observeDownload, startDownload } from "@/client/im/attachment-download";
 import { useVisibleImage } from "@/client/im/useVisibleImage";
 import { MessageVideo } from "./MessageVideo";
+import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES } from "@/domain/im/file-download";
 import { TextActionMenu } from "./TextActionMenu";
 
 /**
@@ -177,6 +178,44 @@ function downloadErrorCode(payload: unknown): string | null {
   return null;
 }
 
+function downloadFailureHint(payload: unknown): string {
+  const message = downloadErrorMessage(payload);
+  // Some codes cover several causes. Only match known variants and render local copy.
+  switch (downloadErrorCode(payload)) {
+    case "UPSTREAM_TIMEOUT":
+      return "\u4e0b\u8f7d\u8d85\u65f6\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5";
+    case "UPSTREAM_ERROR":
+      return "\u6587\u4ef6\u4f20\u8f93\u5931\u8d25\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5";
+    case "PROTOCOL_ERROR":
+      if (message === FILE_TOO_LARGE_MESSAGE) {
+        return `\u6587\u4ef6\u8d85\u8fc7 ${MAX_FILE_BYTES / 1024 / 1024} MiB\uff0c\u8bf7\u8054\u7cfb\u5bf9\u65b9\u53d1\u9001\u8f83\u5c0f\u7684\u6587\u4ef6`;
+      }
+      return message === "\u6587\u4ef6\u4e0d\u5b8c\u6574\uff0c\u8bf7\u91cd\u8bd5"
+        ? "\u6587\u4ef6\u4e0d\u5b8c\u6574\uff0c\u8bf7\u91cd\u8bd5"
+        : "\u65e0\u6cd5\u83b7\u53d6\u6709\u6548\u6587\u4ef6\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5";
+    case "SESSION_MISSING":
+    case "SESSION_EXPIRED":
+      return "\u8bf7\u91cd\u65b0\u767b\u5f55\u540e\u4e0b\u8f7d";
+    case "FILE_SAVE_ERROR":
+      switch (message) {
+        case "\u65e0\u6cd5\u521b\u5efa\u4e0b\u8f7d\u6587\u4ef6\u5939":
+          return "\u65e0\u6cd5\u521b\u5efa\u4e0b\u8f7d\u6587\u4ef6\u5939\uff0c\u8bf7\u68c0\u67e5\u6743\u9650\u540e\u91cd\u8bd5";
+        case "\u65e0\u6cd5\u5728\u4e0b\u8f7d\u6587\u4ef6\u5939\u521b\u5efa\u6587\u4ef6":
+          return "\u65e0\u6cd5\u5728\u4e0b\u8f7d\u6587\u4ef6\u5939\u521b\u5efa\u6587\u4ef6\uff0c\u8bf7\u68c0\u67e5\u6743\u9650\u548c\u7a7a\u95f4\u540e\u91cd\u8bd5";
+        case "\u4e0b\u8f7d\u6587\u4ef6\u5939\u4e2d\u540c\u540d\u6587\u4ef6\u8fc7\u591a":
+          return "\u4e0b\u8f7d\u6587\u4ef6\u5939\u4e2d\u540c\u540d\u6587\u4ef6\u8fc7\u591a\uff0c\u8bf7\u6574\u7406\u540e\u91cd\u8bd5";
+        case "\u5199\u5165\u5931\u8d25\uff0c\u4e0b\u8f7d\u76ee\u5f55\u53ef\u80fd\u7559\u6709\u4e0d\u5b8c\u6574\u6587\u4ef6\uff0c\u8bf7\u91cd\u8bd5":
+          return "\u5199\u5165\u5931\u8d25\uff0c\u4e0b\u8f7d\u6587\u4ef6\u5939\u53ef\u80fd\u7559\u6709\u4e0d\u5b8c\u6574\u6587\u4ef6\uff0c\u8bf7\u68c0\u67e5\u540e\u91cd\u8bd5";
+        default:
+          return "\u5199\u5165\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u548c\u5269\u4f59\u7a7a\u95f4\u540e\u91cd\u8bd5";
+      }
+    case "FILE_RECORD_ERROR":
+      return "\u65e0\u6cd5\u4fdd\u5b58\u4e0b\u8f7d\u8bb0\u5f55\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u540e\u91cd\u8bd5";
+    default:
+      return "\u65e0\u6cd5\u786e\u8ba4\u662f\u5426\u5df2\u4fdd\u5b58\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u540e\u91cd\u8bd5";
+  }
+}
+
 function formatFileSize(byteLength: number): string {
   if (byteLength < 1024) return `${byteLength} B`;
   if (byteLength < 1024 * 1024) return `${(byteLength / 1024).toFixed(1)} KB`;
@@ -214,12 +253,13 @@ async function downloadFile(messageId: string, url: string) {
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action: "download", messageId, url }),
-  });
+  }).catch(() => null);
+  if (!response) throw new Error(downloadFailureHint(null));
   const payload: unknown = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(downloadErrorMessage(payload));
+  if (!response.ok) throw new Error(downloadFailureHint(payload));
   const saved = fileDetails(payload);
   if (!saved || saved.byteLength === null || saved.byteLength <= 0) {
-    throw new Error("文件未能保存，请重试");
+    throw new Error(downloadFailureHint(null));
   }
   return { filename: saved.filename, byteLength: saved.byteLength };
 }
@@ -400,7 +440,7 @@ function FileSegment({
         </span>
         <span
           aria-live="polite"
-          className="block min-h-4 truncate text-2xs text-muted-foreground"
+          className="block min-h-4 whitespace-normal text-2xs text-muted-foreground"
           title={statusText}
         >
           {statusText}

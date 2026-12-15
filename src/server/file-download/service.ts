@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { homedir } from "node:os";
 import path from "node:path";
 import { decodeAttachment, requestAttachment } from "./raw-response";
+import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES } from "@/domain/im/file-download";
 import {
   type ValidatedFileTarget,
   validateFileRedirectUrl,
@@ -37,7 +38,7 @@ export interface SavedFile {
   identity: { dev: bigint; ino: bigint; birthtimeNs: bigint };
 }
 
-export const MAX_FILE_BYTES = 100 * 1024 * 1024;
+export { MAX_FILE_BYTES };
 const MAX_REDIRECT_HOPS = 3;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const INCOMPLETE_FILE_MESSAGE = "\u6587\u4ef6\u4e0d\u5b8c\u6574\uff0c\u8bf7\u91cd\u8bd5";
@@ -104,7 +105,7 @@ async function readBoundedFile(opened: OpenedFileResponse): Promise<Uint8Array> 
     for await (const chunk of response) {
       byteLength += chunk.byteLength;
       if (byteLength > MAX_FILE_BYTES) {
-        throw new UpstreamProtocolError("File is too large to download");
+        throw new UpstreamProtocolError(FILE_TOO_LARGE_MESSAGE);
       }
       chunks.push(chunk);
     }
@@ -123,7 +124,7 @@ async function readBoundedFile(opened: OpenedFileResponse): Promise<Uint8Array> 
     bytes = await decodeAttachment(encoded, response.headers["content-encoding"], MAX_FILE_BYTES);
   } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") {
-      throw new UpstreamProtocolError("File is too large to download");
+      throw new UpstreamProtocolError(FILE_TOO_LARGE_MESSAGE);
     }
     throw new UpstreamProtocolError(INCOMPLETE_FILE_MESSAGE);
   }
@@ -143,7 +144,7 @@ function declaredFileLength(response: IncomingMessage): number | null {
     throw new UpstreamProtocolError("Remote file size is invalid");
   }
   if (byteLength > MAX_FILE_BYTES) {
-    throw new UpstreamProtocolError("File is too large to download");
+    throw new UpstreamProtocolError(FILE_TOO_LARGE_MESSAGE);
   }
   return byteLength;
 }
