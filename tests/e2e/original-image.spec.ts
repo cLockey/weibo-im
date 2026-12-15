@@ -2,6 +2,52 @@ import { expect, test } from "@playwright/test";
 import { setupDeterministicMocks } from "./helpers/mock-network";
 import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_UPSTREAM_OK } from "../fixtures/synthetic-data";
 
+test("the viewer keeps Close away from window controls and returns to the chat", async ({ page }) => {
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101",
+    messages: ["9100", "9101"].map((id, index) => ({
+      id, time: 1700000500 + index, fids: [id], media_type: 1, sender_id: 9002,
+    })),
+    hasMore: false, nextCursor: null, upstream: SYNTHETIC_UPSTREAM_OK,
+  } } });
+  await page.route("**/api/message-image?*", route => route.fulfill({ path: "src-tauri/app-icon.png" }));
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
+  const thumbnail = page.getByTestId("message-9101").getByRole("img", { name: "消息图片" });
+  const viewer = page.getByRole("dialog", { name: "图片预览" });
+  const close = viewer.getByRole("button", { name: "关闭 (ESC)" });
+  await thumbnail.click();
+  await expect(viewer.getByText("2 / 2")).toBeVisible();
+  for (const size of [{ width: 1080, height: 720 }, { width: 840, height: 560 }]) {
+    await page.setViewportSize(size);
+    await expect(close).toBeInViewport({ ratio: 1 });
+    const bounds = await close.boundingBox();
+    expect(bounds!.y).toBeGreaterThan(size.height * 0.8);
+    expect(bounds!.x + bounds!.width).toBeLessThan(size.width - 80);
+    await expect(close).toHaveText("关闭");
+    const tools = viewer.getByRole("group", { name: "图片工具" });
+    await expect(tools.getByRole("button", { name: "使用系统应用打开原图" })).toBeInViewport({ ratio: 1 });
+    await expect(tools.getByRole("button", { name: "关闭 (ESC)" })).toBeVisible();
+    const photo = viewer.getByRole("img", { name: "图片预览" });
+    await expect.poll(() => photo.evaluate((image: HTMLImageElement) => image.naturalHeight)).toBeGreaterThan(0);
+    const image = await photo.boundingBox();
+    expect(image!.y + image!.height).toBeLessThan((await tools.boundingBox())!.y);
+  }
+  await viewer.getByRole("button", { name: "上一张" }).click();
+  await expect(viewer.getByText("1 / 2")).toBeVisible();
+  await close.click();
+  await expect(viewer).toHaveCount(0);
+  await thumbnail.click();
+  await expect(viewer).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  await thumbnail.click();
+  await viewer.click({ position: { x: 30, y: 50 } });
+  await expect(viewer).toHaveCount(0);
+  await expect(thumbnail).toBeVisible();
+});
+
 test("the chat tries the original and the viewer retries, zooms and saves it", async ({ page }) => {
   const imageUrl = "https://upload.api.weibo.com/2/mss/msget?fid=12345&source=209678993";
   await setupDeterministicMocks(page, { messagesMap: { "101": {

@@ -219,20 +219,7 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
         左右方向键切换图片，滚轮或 +/- 缩放，拖拽平移，双击切换缩放，Esc 关闭。
       </DialogDescription>
 
-      <div className="absolute top-4 right-4 z-50 flex items-center gap-2">
-        <ViewerAction
-          label="使用系统应用打开原图"
-          onClick={openOriginal}
-          disabled={openingOriginal}
-        >
-          {openingOriginal ? <Spinner /> : <ExternalLink className="size-4" />}
-        </ViewerAction>
-        <ViewerAction label="关闭 (ESC)" onClick={onClose}>
-          <X className="size-5" />
-        </ViewerAction>
-      </div>
-
-      <div className="absolute inset-0 flex items-center justify-center overflow-hidden"
+      <div className="absolute inset-0 flex items-center justify-center overflow-hidden pb-14"
         onPointerDownCapture={event => { pressedMask.current = event.target === event.currentTarget; }}
         onClick={event => { if (pressedMask.current && event.target === event.currentTarget) onClose(); }}
         onMouseMove={handleMouseMove}
@@ -285,7 +272,8 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
       {next && <div className="absolute top-1/2 right-4 -translate-y-1/2 rounded-full bg-foreground/80">
         <ViewerAction label="下一张" onClick={next}><ChevronRight /></ViewerAction>
       </div>}
-      <div className="absolute bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border/20 bg-foreground/90 px-4 py-2 text-background shadow-2xl backdrop-blur-md">
+      <div role="group" aria-label="图片工具"
+        className="absolute bottom-4 left-1/2 z-50 flex w-max max-w-[calc(100%-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-3xl border border-border/20 bg-foreground/90 py-1.5 pr-1.5 pl-4 text-background shadow-2xl backdrop-blur-md">
         {total > 1 && <span aria-live="polite" className="whitespace-nowrap font-mono text-xs">{index + 1} / {total}</span>}
         <span className="min-w-12 px-2 py-0.5 text-center font-mono text-sm font-semibold text-background/80">
           {Math.round(scale * 100)}%
@@ -324,6 +312,16 @@ function ImageViewerContent({ source, onClose, previous, next, index, total, loa
         <Separator orientation="vertical" className="mx-1 h-4 bg-border/30" />
 
         <ViewerAction label="保存图片" onClick={actions.save}><Download className="size-4" /></ViewerAction>
+        <ViewerAction label="使用系统应用打开原图" onClick={openOriginal} disabled={openingOriginal}>
+          {openingOriginal ? <Spinner /> : <ExternalLink className="size-4" />}
+        </ViewerAction>
+
+        <Separator orientation="vertical" className="mx-1 h-4 bg-border/30" />
+
+        <Button type="button" variant="ghost" onClick={onClose} aria-label="关闭 (ESC)" title="关闭图片预览 (Esc)"
+          className="rounded-full bg-background/15 px-3 text-sm text-background hover:bg-background/25 hover:text-background">
+          <X className="size-4" />关闭
+        </Button>
       </div>
       {feedback && <p role="status" className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 rounded-lg bg-foreground/90 px-3 py-1.5 text-sm text-background">{feedback}</p>}
     </DialogContent>
