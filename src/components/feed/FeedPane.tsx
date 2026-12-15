@@ -9,6 +9,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { FeedAuthor } from "@/types/feed";
 import { FeedCard } from "./FeedCard";
+import { FeedGroups } from "./FeedGroups";
 
 interface FeedPaneProps {
   controller: FeedController;
@@ -58,7 +59,7 @@ const PULL_THRESHOLD = 64;
 
 function FeedList({ controller, author, active, onClose, onAuthor, onLogin, loginPending }: ListProps) {
   const privacy = usePrivacyMode();
-  const { posts, unread, error, nextCursor, loading, loaded, revision } =
+  const { posts, group, unread, error, nextCursor, loading, loaded, revision } =
     useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const scroller = useRef<HTMLDivElement>(null);
   const [pull, setPull] = useState(0);
@@ -79,17 +80,18 @@ function FeedList({ controller, author, active, onClose, onAuthor, onLogin, logi
   }
 
   return (
-    <section aria-label={author ? "博主微博" : title} className={cn("min-h-0 flex-1 flex-col overflow-hidden bg-background", active ? "flex" : "hidden")}>
-      <header className="flex h-[61px] shrink-0 items-center gap-2 border-b bg-card px-3 select-none">
+    <section aria-label={author ? "博主微博" : title} className={cn("@container min-h-0 flex-1 flex-col overflow-hidden bg-background", active ? "flex" : "hidden")}>
+      <header className="flex h-[61px] shrink-0 items-center gap-1 border-b bg-card px-1.5 select-none @min-[420px]:gap-2 @min-[420px]:px-3">
         <Button size="icon-sm" variant="ghost" aria-label={back} title={back} onClick={onClose}><ArrowLeft /></Button>
-        <h2 className="min-w-0 truncate font-semibold text-foreground">{title}</h2>
-        {unread && !refreshing && <Button size="xs" variant="secondary" className="rounded-full bg-accent text-accent-foreground"
-          onClick={controller.refresh}><ArrowUp />有新微博</Button>}
-        <Button size="sm" variant="ghost" className="ms-auto text-muted-foreground" onClick={controller.refresh}
+        <h2 className={author ? "min-w-0 truncate font-semibold text-foreground" : "sr-only"}>{title}</h2>
+        {!author && <FeedGroups accountId={controller.accountId} group={group} select={controller.selectGroup} />}
+        <Button size="sm" variant="ghost" className="ms-auto px-1.5 text-muted-foreground" onClick={controller.refresh}
           title="刷新动态" aria-label="刷新动态" disabled={refreshing}>
-          <RefreshCw className={refreshing ? "animate-spin" : undefined} />刷新
+          <RefreshCw className={refreshing ? "animate-spin" : undefined} /><span className="hidden @min-[420px]:inline">刷新</span>
         </Button>
       </header>
+      {unread && !refreshing && <Button size="sm" variant="ghost" className="rounded-none border-b border-border bg-accent text-accent-foreground"
+        onClick={controller.refresh}><ArrowUp />有新微博</Button>}
       {pull > 0 && <div role="status" className="flex shrink-0 items-center justify-center gap-1 overflow-hidden text-xs text-muted-foreground"
         style={{ height: Math.min(pull, 44) }}>
         <ArrowDown className={cn("size-4 transition-transform", pull >= PULL_THRESHOLD && "rotate-180")} />
@@ -104,7 +106,7 @@ function FeedList({ controller, author, active, onClose, onAuthor, onLogin, logi
             href={author ? "https://weibo.com/u/" + author.id : "https://weibo.com/"}>打开微博网页版<ExternalLink className="size-3" /></a>
         </div>
       )}
-      <div ref={scroller} data-testid="feed-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+      <div key={group?.id ?? "all"} ref={scroller} data-testid="feed-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
         style={{ touchAction: "pan-x pan-down pinch-zoom" }}
         onScroll={event => {
           const el = event.currentTarget;
@@ -147,7 +149,8 @@ function FeedList({ controller, author, active, onClose, onAuthor, onLogin, logi
         <div className="mx-auto min-h-full max-w-[680px] bg-card">
           {!loaded && !error && <div role="status" className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground"><Spinner />正在加载微博…</div>}
           {loaded && !posts.length && !error && <div className="flex flex-col items-center gap-3 py-20 text-sm text-muted-foreground">
-            <Newspaper className="size-8" />{author ? "暂时没有可见微博" : "暂时没有关注动态"}
+            <Newspaper className="size-8" />
+            {author ? "暂时没有可见微博" : group?.id === "special" ? "特别关注暂无动态" : group ? "这个分组暂无动态" : "暂时没有关注动态"}
           </div>}
           <div className="divide-y divide-border">
             {posts.map(post => <FeedCard key={post.id} post={post} accountId={controller.accountId} onAuthor={onAuthor} />)}

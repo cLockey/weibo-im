@@ -131,7 +131,7 @@ test("Host allow list admits loopback names and refuses everything else (ADR-000
 });
 
 test("missing Weibo credentials yield a session error, never sample history", async () => {
-  for (const endpoint of ["contacts", "messages?id=101&isGroup=true", "feed", "feed/longtext?id=123"]) {
+  for (const endpoint of ["contacts", "messages?id=101&isGroup=true", "feed", "feed/groups", "feed?group=special", "feed/longtext?id=123"]) {
     const result = await fetch(`${origin}/api/weibo/${endpoint}`);
     assert.equal(result.status, 401);
     const body = await result.json();
@@ -311,14 +311,35 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
           unread_count: i === 0 ? 2 : 0,
         })),
       } }));
-      await page.route("**/api/weibo/feed?*", route => route.fulfill({ json: { ok: true, accountId, posts, nextCursor: null } }));
+      const special = { id: "special", title: "特别关注" };
+      const custom = { id: "123", title: "旅行" };
+      await page.route("**/api/weibo/feed/groups?*", route =>
+        route.fulfill({ json: { ok: true, accountId, groups: [custom] } }));
+      await page.route("**/api/weibo/feed?*", route => {
+        const id = new URL(route.request().url()).searchParams.get("group");
+        const group = [special, custom].find(item => item.id === id);
+        return route.fulfill({ json: {
+          ok: true, accountId, group, posts: id === special.id ? posts.slice(0, 2) : id === custom.id ? [posts[1]] : posts,
+          nextCursor: null,
+        } });
+      });
       await page.goto(origin);
       await expect(page.getByTestId("conversation-group-101")).toBeVisible();
       await page.getByRole("button", { name: "关注动态", exact: true }).click();
       await expect(page.getByRole("article")).toHaveCount(3);
       await expect(page.getByRole("blockquote")).toContainText("日落");
       await page.screenshot({ path: `artifacts/desktop-feed-${engine.toLowerCase()}.png` });
+      const specialTab = page.getByRole("button", { name: "特别关注", exact: true });
+      await specialTab.click();
+      await expect(specialTab).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByRole("article")).toHaveCount(2);
+      await page.screenshot({ path: `artifacts/desktop-special-${engine.toLowerCase()}.png` });
       await page.setViewportSize({ width: 840, height: 560 });
+      await page.getByRole("button", { name: "我的分组" }).click();
+      await page.getByRole("menuitem", { name: custom.title }).click();
+      await expect(page.getByRole("article")).toHaveCount(1);
+      const header = page.locator("header").filter({ has: specialTab });
+      assert.equal(await header.evaluate(el => el.scrollWidth <= el.clientWidth), true);
       const scroll = page.getByTestId("feed-scroll");
       await expect(scroll).toBeVisible();
       assert.equal(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth), true);

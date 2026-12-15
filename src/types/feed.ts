@@ -20,7 +20,14 @@ export interface FeedPost {
   likes: number;
 }
 
+/** "special" always resolves to this account's official 特别关注 group. */
+export interface FeedGroup {
+  id: string;
+  title: string;
+}
+
 export interface FeedPage {
+  group?: FeedGroup;
   posts: FeedPost[];
   nextCursor: string | null;
 }
