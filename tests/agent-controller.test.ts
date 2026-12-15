@@ -152,7 +152,7 @@ afterEach(() => {
 describe("Agent model picker", () => {
   const detected: AgentDescriptor = { ...AGENTS[1], source: "detected", available: true, reason: null };
   const model: AcpConfigOption = {
-    id: "model", name: "Model", type: "select", currentValue: "fast-1", allowCustom: true,
+    id: "model", name: "Model", type: "select", currentValue: "fast-1", allowCustom: true, allowCustomEffort: true,
     options: [{ value: "fast-1", name: "Fast 1" }, { value: "smart-1", name: "Smart 1" }],
   };
   const effort: AcpConfigOption = {
@@ -282,9 +282,9 @@ describe("Agent model picker", () => {
     controller.selectSession(session.id);
     await settle();
     await controller.setConfig(effort.id, "high");
-    expect(controller.getSnapshot().draftSession).toMatchObject({ ...manual, effort: null });
+    expect(controller.getSnapshot().draftSession).toMatchObject({ ...manual, effort: "high" });
     await reopen([detected]);
-    expect(controller.getSnapshot().draftSession).toMatchObject({ ...manual, effort: null });
+    expect(controller.getSnapshot().draftSession).toMatchObject({ ...manual, effort: "high" });
     expect(controller.draftConfigUnavailable()).toBe(false);
   });
 
@@ -295,21 +295,31 @@ describe("Agent model picker", () => {
     const manual = { model: "vendor/custom-1", customModel: true };
     controller.updateDraftSession(manual);
     expect(controller.getSnapshot().draftSession.effort).toBeNull();
-    expect(agentModelOptions(controller.optionsForDraft()).effort).toBeUndefined();
+    expect(agentModelOptions(controller.optionsForDraft()).effort?.options?.map(o => o.value))
+      .toEqual(["low", "medium", "high", "xhigh"]);
     expect(lookup).toHaveBeenCalledTimes(1);
+    controller.updateDraftSession({ effort: "xhigh" });
     await reopen([detected]);
-    expect(controller.getSnapshot().draftSession).toMatchObject(manual);
+    expect(controller.getSnapshot().draftSession).toMatchObject({ ...manual, effort: "xhigh" });
     expect(controller.draftConfigUnavailable()).toBe(false);
     const create = vi.spyOn(transport, "createSession").mockRejectedValue(new Error("cancelled"));
     controller.updateDraft("question");
     await controller.submitDraft();
-    expect(create).toHaveBeenCalledWith(expect.objectContaining({ agentId: "codex", ...manual, effort: undefined }), expect.anything());
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ agentId: "codex", ...manual, effort: "xhigh" }), expect.anything());
+    lookup.mockResolvedValue([{ ...model, allowCustomEffort: false }, effort]);
+    await controller.refreshAgents(true);
+    await settle();
+    expect(agentModelOptions(controller.optionsForDraft()).effort).toBeUndefined();
+    expect(controller.draftConfigUnavailable()).toBe(true);
+    controller.updateDraftSession({ effort: null });
+    expect(controller.draftConfigUnavailable()).toBe(false);
     lookup.mockResolvedValue([{ ...model, allowCustom: false }]);
     await controller.refreshAgents(true);
     await settle();
     expect(controller.draftConfigUnavailable()).toBe(true);
     controller.updateDraftSession({ model: "fast-1" });
     expect(controller.getSnapshot().draftSession.customModel).toBeUndefined();
+    expect(controller.getSnapshot().draftSession.effort).toBeNull();
     expect(controller.draftConfigUnavailable()).toBe(false);
   });
 });

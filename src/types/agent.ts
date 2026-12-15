@@ -56,6 +56,8 @@ export interface AcpConfigOption {
   provider?: string;
   /** The adapter can start a new session with a user-supplied model ID. */
   allowCustom?: boolean;
+  /** The bundled Codex bridge accepts effort changes even without a catalog entry. */
+  allowCustomEffort?: boolean;
   /** Present for `type: "select"`. */
   options?: AcpConfigChoice[];
 }

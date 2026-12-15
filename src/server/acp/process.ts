@@ -387,6 +387,7 @@ function sessionOptions(managed: ManagedProcess, raw: acp.SessionConfigOption[] 
   const model = findConfigOption(options, "model");
   if (model && managed.adapter.id === "codex") {
     model.allowCustom = true;
+    model.allowCustomEffort = Boolean(managed.adapter.extraEnv.CODEX_PATH);
     model.provider = managed.provider;
     const manual = managed.adapter.customModel;
     if (manual && manual === model.currentValue && !selectOffersValue(model, manual)) {

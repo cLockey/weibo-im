@@ -18,7 +18,7 @@ export function readModelPreferences(agentId: AgentId | null): AgentDraftSession
     const { model, effort, customModel } = JSON.parse(raw);
     if (!choice(model) || !choice(effort)) return defaults;
     if (customModel === true) {
-      return model && isCustomModelId(model) ? { agentId, model, effort: null, customModel: true } : defaults;
+      return model && isCustomModelId(model) ? { agentId, model, effort, customModel: true } : defaults;
     }
     return { agentId, model, effort };
   } catch {

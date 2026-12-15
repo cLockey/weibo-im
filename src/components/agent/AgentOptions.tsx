@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { isCustomModelId } from "@/domain/agent/model";
+import codexEfforts from "@/domain/agent/codex-efforts.json";
 import { Input } from "@/components/ui/input";
 import { Settings2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -33,7 +34,7 @@ function CustomModelDialog({ value, disabled, onApply }: {
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>自定义 Codex 模型</DialogTitle>
-          <DialogDescription>填写当前服务商支持的模型 ID。推理强度沿用 Codex 的配置，首次请求时由服务商确认是否可用。</DialogDescription>
+          <DialogDescription>填写服务商支持的模型 ID。内置适配器可选择推理强度，不确定时可跟随 Agent 默认。</DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={event => {
           event.preventDefault();
@@ -76,12 +77,13 @@ function ConfigSelect({
   const items = useMemo(() => {
     const labels = Object.fromEntries((option.options ?? []).map(({ value, group, name }) => [
       value,
-      group ? `${group} · ${name}` : name,
+      group ? `${group} · ${name}` : option.id === "reasoning_effort" && Object.hasOwn(codexEfforts, value)
+        ? codexEfforts[value as keyof typeof codexEfforts] : name,
     ]));
     if (defaultAllowed) labels[FOLLOW_AGENT] = "跟随 Agent 默认";
     if (value && !Object.hasOwn(labels, value)) labels[value] = custom ? value : `${value}（当前不可用）`;
     return labels;
-  }, [custom, defaultAllowed, option.options, value]);
+  }, [custom, defaultAllowed, option.id, option.options, value]);
   const hasCurrentChoice = option.options?.some((choice) => choice.value === value);
 
   return (
@@ -188,12 +190,23 @@ export function AgentOptions({
       {!view && model?.allowCustom && (
         <CustomModelDialog value={draft.customModel ? draft.model ?? "" : ""} disabled={locked}
           onApply={id => onDraftChange({
-            model: id, effort: null, customModel: !model.options?.some(choice => choice.value === id),
+            model: id, customModel: !model.options?.some(choice => choice.value === id),
           })} />
       )}
       {!view && draftOptionsLoading && (
         <span role="status" className="flex items-center gap-1 px-1 text-xs text-muted-foreground" data-testid="agent-draft-options-loading">
           <Spinner className="size-3" /> 正在读取推理强度
+        </span>
+      )}
+      {!view && draft.customModel && model?.allowCustom && !model.allowCustomEffort && (
+        <span className="flex flex-wrap items-center gap-1 px-1 text-xs text-muted-foreground">
+          {draft.effort === null ? "手填模型沿用外部适配器的默认强度" : (
+            <>
+              当前适配器无法预设手填模型的强度
+              <Button type="button" size="xs" variant="outline" disabled={locked}
+                onClick={() => onDraftChange({ effort: null })}>仅恢复默认强度</Button>
+            </>
+          )}
         </span>
       )}
       {effort && effort.options?.length ? (

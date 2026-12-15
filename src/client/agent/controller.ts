@@ -1,6 +1,6 @@
 import * as transport from "@/client/agent/transport";
 import { readModelPreferences, saveModelPreferences } from "./model-preferences";
-import { isCustomModelId } from "@/domain/agent/model";
+import { customCodexEffort, isCustomModelId } from "@/domain/agent/model";
 import {
   emptyTranscript,
   mergePendingPrompts,
@@ -464,7 +464,7 @@ export class AgentController {
     }
     if (patch.model !== undefined && !patch.customModel) delete next.customModel;
     const modelChanged = next.model !== previous.model || next.customModel !== previous.customModel;
-    if (next.customModel || (modelChanged && patch.effort === undefined)) next.effort = null;
+    if (modelChanged && patch.effort === undefined) next.effort = null;
     saveModelPreferences(next);
     this.publish({ draftSession: next, createError: null, ...(modelChanged ? { draftModelOptions: null } : {}) });
     if (modelChanged && !this.snapshot.catalogLoading) void this.refreshDraftModelOptions();
@@ -508,7 +508,12 @@ export class AgentController {
     const draft = this.snapshot.draftSession;
     const baseOptions = this.optionsForAgent(draft.agentId);
     const { model, effort } = agentModelOptions(baseOptions);
-    if (draft.customModel) return baseOptions?.filter((option) => option !== effort) ?? null;
+    if (draft.customModel && baseOptions) {
+      // Never borrow the default model's limits for a manually entered ID.
+      const options = baseOptions.filter(option => option !== effort);
+      if (model?.allowCustomEffort) options.push(customCodexEffort);
+      return options;
+    }
     if (!baseOptions || !draft.model || draft.model === model?.currentValue) return baseOptions;
     const options = baseOptions.filter((option) => option !== effort);
     const activeOptions = this.snapshot.draftModelOptions;
@@ -549,8 +554,10 @@ export class AgentController {
     if (this.snapshot.catalogLoading) return false;
     const draft = this.snapshot.draftSession;
     const { model, effort } = agentModelOptions(this.optionsForDraft());
-    if (draft.customModel) return !model?.allowCustom || !draft.model || !isCustomModelId(draft.model);
-    return (draft.model !== null && !model?.options?.some(({ value }) => value === draft.model))
+    const modelUnavailable = draft.customModel
+      ? !model?.allowCustom || !draft.model || !isCustomModelId(draft.model)
+      : draft.model !== null && !model?.options?.some(({ value }) => value === draft.model);
+    return modelUnavailable
       || (draft.effort !== null && this.snapshot.draftModelOptions?.state !== "loading"
         && !effort?.options?.some(({ value }) => value === draft.effort));
   };
@@ -638,13 +645,12 @@ export class AgentController {
     const { agentId } = record;
     const { model, effort } = agentModelOptions(options);
     if (configId !== model?.id && configId !== effort?.id) return;
-    // A manual model can expose effort levels for this live session only.
     const custom = record.customModel && record.model === model?.currentValue;
     const next: AgentDraftSession = {
       agentId,
       model: typeof model?.currentValue === "string" ? model.currentValue : null,
       ...(custom ? { customModel: true } : {}),
-      effort: !custom && typeof effort?.currentValue === "string" ? effort.currentValue : null,
+      effort: (!custom || model?.allowCustomEffort) && typeof effort?.currentValue === "string" ? effort.currentValue : null,
     };
     saveModelPreferences(next);
     if (this.snapshot.draftSession.agentId === agentId) {
