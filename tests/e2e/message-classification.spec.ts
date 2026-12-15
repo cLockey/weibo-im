@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { setupDeterministicMocks } from "./helpers/mock-network";
 import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_UPSTREAM_OK } from "../fixtures/synthetic-data";
+import { normalizeMessage } from "@/server/weibo/normalize";
 
 const CLASSIFICATION_MESSAGES = {
   ok: true,
@@ -142,4 +143,49 @@ test("phrase-matching chat stays an authored bubble while typed notices keep the
   const systemNotice = page.getByTestId("message-9105");
   await expect(systemNotice).toHaveAttribute("data-message-kind", "system-notice");
   await expect(systemNotice.locator('[data-slot="message-bubble"]')).toHaveCount(0);
+});
+
+test("privacy mode keeps notices readable while masking new member names and mentions", async ({ page }) => {
+  const warning = "涉及资金问题请务必提高警惕，谨防诈骗。\n查看案例";
+  const update = "@小舟 本周的阅读清单已发布";
+  const join = "远山 加入了群";
+  const messages = [warning, update, join].map((content, index) => ({
+    id: String(9201 + index), time: 1700000600 + index, type: index === 2 ? 322 : 321,
+    sub_type: 101, content, text: content,
+  }));
+  const promotion = normalizeMessage({ id: "9204", time: 1700000604, type: 337, sub_type: 101,
+    template: "{{owner.DATA}} 将 {{admin.DATA}} 设为管理员",
+    data: { owner: { value: "南风" }, admin: { value: "新成员乙" } },
+  });
+  const info = normalizeMessage({ id: "9205", time: 1700000605, type: 321, sub_type: 101,
+    content: "测试账号，河湾读书群的群规则已更新。https://weibo.com/n/南风" });
+  await setupDeterministicMocks(page, {
+    messagesMap: { "101": { ...CLASSIFICATION_MESSAGES, messages: [...messages, promotion, info] } },
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "开启隐私模式" }).click();
+  await page.getByTestId("conversation-group-101").click();
+
+  const safety = page.getByTestId("message-9201");
+  const announcement = page.getByTestId("message-9202");
+  const arrival = page.getByTestId("message-9203");
+  await expect(safety).toBeVisible();
+  expect(await safety.innerText()).toContain(warning);
+  await expect(announcement).toContainText("本周的阅读清单已发布");
+  await expect(arrival).toContainText("加入");
+  const admin = page.getByTestId("message-9204");
+  const rules = page.getByTestId("message-9205");
+  await expect(admin).toHaveText("**** 将 **** 设为管理员");
+  await expect(rules).toHaveText("****，****的群规则已更新。[链接]");
+  await expect(rules.getByRole("link")).toHaveCount(0);
+  await expect(page.getByRole("log")).not.toContainText(/远山|小舟|南风|新成员乙|测试账号|河湾读书群/);
+  await announcement.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "复制消息文字" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "关闭隐私模式" }).click();
+  await expect(announcement).toHaveText(update);
+  await expect(arrival).toHaveText(join);
+  await expect(admin).toHaveText("南风 将 新成员乙 设为管理员");
+  await expect(rules.getByRole("link")).toBeVisible();
 });

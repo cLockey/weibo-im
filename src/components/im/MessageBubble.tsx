@@ -5,6 +5,7 @@ import React, { useMemo, useState } from "react";
 import { Reply, ThumbsUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
+import { buildNoticeBody } from "@/domain/im/notice-body";
 import { TextActionMenu } from "./TextActionMenu";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { menuItemStyle } from "./MessageActionMenu";
@@ -56,6 +57,7 @@ export interface CurrentUserSummary {
 interface MessageNoticeProps {
   message: WeiboMessage;
   presentation: MessagePresentation;
+  knownNames: readonly string[];
   highlightQuery?: string;
 }
 
@@ -80,10 +82,11 @@ function ignoreOpenedNoticeImage() {
 export const MessageNotice = React.memo(function MessageNotice({
   message,
   presentation,
+  knownNames,
   highlightQuery,
 }: MessageNoticeProps) {
   const privacy = usePrivacyMode();
-  const segments = useMemo(() => buildMessageBody(message), [message]);
+  const segments = useMemo(() => buildNoticeBody(message, privacy, knownNames), [message, privacy, knownNames]);
 
   return (
     <div
@@ -95,22 +98,23 @@ export const MessageNotice = React.memo(function MessageNotice({
       {/* A block wrapper, not a `<span>`: a body segment renders as a `<p>`, which is flow content. */}
       <div
         className={cn(
-          "max-w-[80%] rounded-full bg-notice px-3 py-0.5 text-center text-xs text-notice-foreground transition-colors duration-500",
+          "max-w-[80%] rounded-xl bg-notice px-3 py-0.5 text-center text-xs text-notice-foreground wrap-anywhere transition-colors duration-500",
           presentation.isFlashed && "bg-highlight text-highlight-foreground"
         )}
       >
-        {privacy ? "系统通知" : <MessageSegments
+        <MessageSegments
           offlineFiles={message.offlineAttachments}
           messageId={getMessageId(message)}
           segments={segments}
           highlightQuery={highlightQuery}
           onOpenImage={ignoreOpenedNoticeImage}
-        />}
+        />
       </div>
     </div>
   );
 }, (previous, next) =>
   previous.message === next.message &&
+  previous.knownNames === next.knownNames &&
   previous.highlightQuery === next.highlightQuery &&
   isSamePresentation(previous.presentation, next.presentation));
 

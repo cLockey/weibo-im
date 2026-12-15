@@ -278,6 +278,14 @@ export const MessagePane = React.memo(function MessagePane({
     const names = new Set(messages.map(getMessageSenderName).filter(Boolean));
     return [...names].sort((first, second) => second.length - first.length);
   }, [messages]);
+  const noticeNames = useMemo(() => {
+    if (!privacy) return [];
+    const names = new Set(knownMentionNames.filter(name => name !== "用户" && name !== "系统通知"));
+    for (const name of [contact?.user.name, contact?.user.screen_name, currentUser?.name, currentUser?.screen_name]) {
+      if (name) names.add(name);
+    }
+    return [...names].sort((a, b) => b.length - a.length);
+  }, [privacy, knownMentionNames, contact?.user.name, contact?.user.screen_name, currentUser?.name, currentUser?.screen_name]);
   const hasUnreadAtOpen = !page && initialUnreadCount > 0;
   const unreadBoundaryIndex = useMemo(
     () => {
@@ -1504,7 +1512,8 @@ export const MessagePane = React.memo(function MessagePane({
             const noticeMenu = isNotice || kind === "recalled" && !messageItem.hasRecallArchive;
             const banner = isGroup && noticeMenu ? filterableBanner(messageItem) : undefined;
             const choice = banner && { ...banner, examples: [messageItem.content || messageItem.text || ""].filter(Boolean) };
-            const row = isNotice ? <MessageNotice message={messageItem} presentation={presentation} highlightQuery={highlightQuery} /> : (
+            const row = isNotice ? <MessageNotice message={messageItem} presentation={presentation}
+              knownNames={noticeNames} highlightQuery={highlightQuery} /> : (
               <MessageBubble
                 onReply={onReply}
                 onLike={onLike}

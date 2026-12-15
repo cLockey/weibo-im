@@ -73,6 +73,8 @@ export interface WeiboMessage {
   /** The contacts snapshot reached us before this message's full history record. */
   summaryOnly?: boolean;
   banner?: BannerClass;
+  /** System text with identity parameters from the upstream template hidden. */
+  maskedNotice?: string;
   quote?: MessageQuote;
   groupNotice?: GroupNotice;
   id: number | string;

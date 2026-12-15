@@ -335,6 +335,29 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
       await expect(page.getByTestId("message-101").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
       await page.getByRole("button", { name: "返回引用处" }).click();
       await expect(row).toBeInViewport();
+      const notices = [
+        "涉及资金问题请务必提高警惕，谨防诈骗。查看案例",
+        "小舟 邀请 远山 加入了群",
+        "恭喜南风今日获得“活跃之星”标识",
+        "你领取了青禾的群红包，红包已领完",
+        "@山月 本周的阅读清单已发布",
+      ].map((content, i) => ({
+        id: String(110 + i), time: now + i, type: i === 1 ? 320 : 321, sub_type: 101, content, text: content,
+      }));
+      await page.route("**/api/weibo/messages*", route => route.fulfill({ json: {
+        ...base, conversationKey: "group:102", messages: [messages[0], ...notices], hasMore: false, nextCursor: null,
+      } }));
+      await page.getByTestId("conversation-group-102").click();
+      const banners = page.getByRole("log").locator('[data-message-kind="system-notice"]');
+      await expect(banners).toHaveText([notices[0].text, "**** 邀请 **** 加入了群", "恭喜****今日获得“活跃之星”标识",
+        "你领取了****的群红包，红包已领完", "@**** 本周的阅读清单已发布"]);
+      await expect(page.locator("body")).not.toContainText(/小舟|山月|南风|青禾|远山|周末徒步群/);
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: `artifacts/desktop-notice-${engine.toLowerCase()}.png` });
+      await page.getByRole("button", { name: "关闭隐私模式" }).click();
+      await expect(banners).toHaveText(notices.map(notice => notice.text));
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: `artifacts/desktop-notice-names-${engine.toLowerCase()}.png` });
     } finally { await browser.close(); }
   });
 

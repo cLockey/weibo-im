@@ -8,7 +8,7 @@ import { nativeAirborneNotice, readGroupNotices } from "./group-notices";
 import { normalizeReactions } from "./reactions";
 import { groupReplyPreview, MAX_QUOTE_DEPTH, quoteMessage, supplementQuote } from "@/domain/im/message-quote";
 import { parsePictureInfos } from "@/domain/im/message-image";
-import { classifyBanner } from "./banner-class";
+import { classifyBanner, noticeBody } from "./banner-class";
 
 export interface RawWeiboUser {
   id?: number | string;
@@ -211,6 +211,8 @@ function normalizeRecord(
   const kind = classifyMessage(rawMessage);
   const isRecalled = kind === "recalled";
   const isJoinNotice = kind === "join-notice";
+  const notice = isJoinNotice || kind === "system-notice" ? noticeBody(rawMessage, bodyContent) : undefined;
+  const text = notice?.text ?? groupReply?.reply ?? bodyContent;
   const quote = !isRecalled && remaining > 0
     ? readQuote(rawMessage, groupReply?.quote, ownUserId, remaining, seen)
     : undefined;
@@ -226,8 +228,9 @@ function normalizeRecord(
     banner: classifyBanner(rawMessage),
     id: messageId,
     mid: messageMid,
-    text: groupReply?.reply ?? bodyContent,
-    content: groupReply?.reply ?? bodyContent,
+    text,
+    content: text,
+    ...(notice?.masked && { maskedNotice: notice.masked }),
     ...(quote ? { quote } : {}),
     created_at: timeString,
     time: timeSeconds,
