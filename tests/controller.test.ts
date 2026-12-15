@@ -515,6 +515,96 @@ describe("Search-scoped history extension", () => {
 });
 
 describe("desktop session replacement", () => {
+  it("scopes toasts to a login even when the same group and message IDs recur", async () => {
+    const first = controller.getSnapshot().toastSession;
+    expect(first).toBeTypeOf("symbol");
+    const poll: transport.PollResponse = {
+      ok: true, accountId: "test-account", conversationKey: "group:101",
+      newMessages: [message("1014", 11)], upstream: upstreamOk,
+    };
+    vi.mocked(transport.fetchPoll).mockResolvedValue(poll);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(toasts.mock.calls[0][0]).toMatchObject({ title: "group-101", toastSession: first });
+
+    const late = deferred<transport.PollResponse>();
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(late.promise);
+    await vi.advanceTimersByTimeAsync(4000);
+    controller.sessionChanged();
+    expect(controller.getSnapshot().toastSession).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    const second = controller.getSnapshot().toastSession;
+    expect(second).toBeTypeOf("symbol");
+    expect(second).not.toBe(first);
+    late.resolve({ ...poll, newMessages: [message("late")] });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(toasts).toHaveBeenCalledTimes(2);
+    expect(toasts.mock.calls[1][0]).toMatchObject({ title: "group-101", toastSession: second });
+    await controller.selectConversation("group:202");
+    expect(controller.getSnapshot().toastSession).toBe(second);
+    controller.toggleMute("group:202");
+    expect(toasts.mock.calls[2][0]).toMatchObject({ title: "group-202", toastSession: second });
+  });
+
+  it("discards an outstanding contact refresh when a poll invalidates the account", async () => {
+    const pending = deferred<transport.ContactsResponse>();
+    vi.mocked(transport.fetchContacts).mockReturnValueOnce(pending.promise);
+    const refresh = controller.refreshContacts();
+    vi.mocked(transport.fetchPoll).mockRejectedValueOnce(new transport.ImTransportError("stale", 409, "ACCOUNT_MISMATCH"));
+    await vi.advanceTimersByTimeAsync(4000);
+    pending.resolve({ ok: true, accountId: "test-account", contacts, upstream: upstreamOk });
+    await refresh;
+    expect(controller.getSnapshot()).toMatchObject({ accountId: "", toastSession: null, contacts: [] });
+  });
+
+  it("retires toasts when cached rows expose expiry, even after recovery", async () => {
+    const first = controller.getSnapshot().toastSession;
+    const late = deferred<transport.PollResponse>();
+    vi.mocked(transport.fetchPoll).mockReturnValueOnce(late.promise);
+    await vi.advanceTimersByTimeAsync(4000);
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({
+      ok: true, accountId: "test-account", contacts,
+      upstream: { ...upstreamOffline, error: { code: "SESSION_EXPIRED", message: "expired" } },
+    });
+    await controller.refreshContacts();
+    expect(controller.getSnapshot()).toMatchObject({ accountId: "test-account", toastSession: null });
+    await controller.refreshContacts();
+    expect(controller.getSnapshot().toastSession).toBeTypeOf("symbol");
+    expect(controller.getSnapshot().toastSession).not.toBe(first);
+    late.resolve({
+      ok: true, accountId: "test-account", conversationKey: "group:101",
+      newMessages: [message("1014", 11)], upstream: upstreamOk,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toasts).not.toHaveBeenCalled();
+  });
+
+  it.each(["SESSION_MISSING", "SESSION_EXPIRED", "ACCOUNT_MISMATCH", "cached"])(
+    "retires cards and suppresses the summary fallback on background history failure (%s)", async failure => {
+      const first = controller.getSnapshot().toastSession;
+      const rule = { enabled: true, members: [], keywords: ["keyword"], mentions: true, redPackets: false, airborne: false };
+      vi.spyOn(await import("@/client/im/desktop-group-reminder"), "readDesktopReminder")
+        .mockImplementation((_account, id) => id === "202" ? rule : undefined);
+      const latest = { ...message("2024"), sender_id: 17, content: "keyword" };
+      vi.mocked(transport.fetchContacts).mockResolvedValue({
+        ok: true, accountId: "test-account", upstream: upstreamOk, contacts: [contacts[0], { ...contacts[1], message: latest }],
+      });
+      if (failure === "cached") {
+        vi.mocked(transport.fetchMessages).mockResolvedValueOnce({
+          ...page("202"), upstream: { ...upstreamOffline, error: { code: "SESSION_EXPIRED", message: "expired" } },
+        });
+      } else {
+        vi.mocked(transport.fetchMessages).mockRejectedValueOnce(
+          new transport.ImTransportError("stale", failure === "ACCOUNT_MISMATCH" ? 409 : 401, failure));
+      }
+      await controller.refreshContacts();
+      expect(controller.getSnapshot().toastSession).toBeNull();
+      expect(toasts).not.toHaveBeenCalled();
+      await controller.refreshContacts();
+      expect(controller.getSnapshot().toastSession).toBeTypeOf("symbol");
+      expect(controller.getSnapshot().toastSession).not.toBe(first);
+    }
+  );
+
   it("logout clears visible data immediately and ignores late old-account responses", async () => {
     const pendingContacts = deferred<transport.ContactsResponse>();
     const pendingMessages = deferred<transport.MessagesResponse>();
@@ -563,6 +653,26 @@ describe("silent session renewal", () => {
     controller.stop();
     controller = new ImController({ onToast: toasts, settings, renewSession });
   }
+
+  it("retires reminders while renewing and ignores a late failure after an account switch", async () => {
+    const renewal = deferred<boolean>();
+    restartWith(() => renewal.promise);
+    controller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = controller.getSnapshot().toastSession;
+    vi.mocked(transport.fetchContacts).mockRejectedValueOnce(expired());
+    await controller.refreshContacts();
+    expect(controller.getSnapshot().toastSession).toBeNull();
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({
+      ok: true, accountId: "new-account", contacts: [], upstream: upstreamOk,
+    });
+    await controller.refreshContacts();
+    renewal.resolve(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().accountId).toBe("new-account");
+    expect(controller.getSnapshot().toastSession).toBeTypeOf("symbol");
+    expect(controller.getSnapshot().toastSession).not.toBe(first);
+  });
 
   it("keeps the account on screen while the host renews, then repeats the failed read", async () => {
     const renewal = deferred<boolean>();

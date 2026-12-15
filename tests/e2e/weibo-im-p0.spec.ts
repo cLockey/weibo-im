@@ -888,6 +888,42 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     expect(screenshotPath).toBeDefined();
   });
 
+  test("removes the old message toast in the first DOM update showing a login prompt", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "Notification", { value: { permission: "denied" } });
+      Object.defineProperty(window, "AudioContext", { value: undefined });
+    });
+    const group = { ...SYNTHETIC_CONTACT_GROUP_202 };
+    await setupDeterministicMocks(page, {
+      contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts: [
+        { ...SYNTHETIC_CONTACT_GROUP_101, unread_count: 0 }, group,
+      ] },
+    });
+    await page.route("**/api/weibo/messages*id=202*", route => route.fulfill({
+      status: 401, json: { ok: false, error: { code: "SESSION_MISSING", message: "signed out" } },
+    }));
+    await page.goto("/");
+    await expect(getMessageItem(page, "1001")).toBeVisible();
+    group.message = { ...group.message, id: "2002", mid: "2002", text: "Old reminder", content: "Old reminder" };
+    group.unread_count++;
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    const oldCard = page.getByRole("status").filter({ hasText: "Old reminder" });
+    await expect(oldCard).toBeVisible();
+
+    const overlap = await getConversationItem(page, true, "202").evaluate(button => new Promise<boolean>(resolve => {
+      if (!(button instanceof HTMLButtonElement)) throw new Error("Missing conversation button");
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('[data-testid="session-prompt"]')) return;
+        observer.disconnect();
+        resolve(Array.from(document.querySelectorAll('[role="status"]')).some(card => card.textContent.includes("Old reminder")));
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      button.click();
+    }));
+    expect(overlap).toBe(false);
+    await expect(oldCard).toHaveCount(0);
+  });
+
   test("AUTH-03: cached history still offers re-login and recovers after authentication", async ({ page }) => {
     await setupDeterministicMocks(page);
     let expired = true;
