@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useCallback, useRef } from "react";
+import React, { Activity, useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { FeedController } from "@/client/feed/controller";
 import dynamic from "next/dynamic";
 import { IMFilterType, IMSettings, type WeiboMessage } from "@/types/im";
 import { DEFAULT_SETTINGS } from "@/client/im/notifications";
@@ -21,6 +22,7 @@ import type { ConversationKey } from "@/types/api";
 
 // The first layout uses this device's saved widths and expanded state.
 const WorkspacePanels = dynamic(() => import("@/components/im/WorkspacePanels"), { ssr: false });
+const FeedPane = dynamic(() => import("@/components/feed/FeedPane"), { ssr: false });
 
 /** The IM controller carries the key as a plain string; the agent API wants the union. */
 function toConversationKey(value: string | null): ConversationKey | null {
@@ -32,6 +34,7 @@ function toConversationKey(value: string | null): ConversationKey | null {
 
 export default function Home() {
   const [privacy, setPrivacy] = useState(readPrivacyMode);
+  const [feedAccount, setFeedAccount] = useState("");
   const [filter, setFilter] = useState<IMFilterType>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [settings, setSettings] = useState<IMSettings>(DEFAULT_SETTINGS);
@@ -95,8 +98,13 @@ export default function Home() {
     settings,
     onToast: addToast,
     renewSession: renewWeiboSession,
-  });
+  }, !feedAccount);
 
+  if (feedAccount && feedAccount !== accountId) setFeedAccount("");
+  const feedOpen = !!feedAccount && feedAccount === accountId;
+  const feed = useMemo(() => new FeedController(accountId), [accountId]);
+  useEffect(() => feed.start(), [feed]);
+  const { unread: feedUnread, loaded: feedLoaded } = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
   const handleTogglePrivacy = useCallback(() => {
     savePrivacyMode(!privacy);
     setPrivacy(!privacy);
@@ -167,6 +175,7 @@ export default function Home() {
     void extendHistory();
   }, [extendHistory]);
   const handleOpenAgentMessage = useCallback((key: ConversationKey, messageId: string) => {
+    setFeedAccount("");
     const request = ++messageJumpRequest.current;
     setMessageJump(null);
     void locateMessage(key, messageId).then(async outcome => {
@@ -190,12 +199,22 @@ export default function Home() {
     });
   }, [accountId, addToast, locateMessage]);
   const handleSelectRow = useCallback((key: string | null) => {
+    setFeedAccount("");
     messageJumpRequest.current++;
     setMessageJump(null);
     if (key === null) closeConversation();
     else if (key !== selectedKey) void selectConversation(key);
   }, [closeConversation, selectedKey, selectConversation]);
   const handleMessageJump = useCallback(() => setMessageJump(null), []);
+  const toggleFeed = useCallback(() => {
+    if (!accountId) {
+      if (!loginPending) handleLogin();
+      return;
+    }
+    messageJumpRequest.current++;
+    setMessageJump(null);
+    setFeedAccount(current => current ? "" : accountId);
+  }, [accountId, handleLogin, loginPending]);
 
   return (
     <PrivacyMode value={privacy}>
@@ -203,13 +222,16 @@ export default function Home() {
       <WorkspacePanels
         key={accountId}
         contacts={contacts}
-        conversationKey={agentConversationKey}
-        conversationName={selectedContact?.user.name ?? null}
+        conversationKey={feedOpen ? null : agentConversationKey}
+        conversationName={feedOpen ? null : selectedContact?.user.name ?? null}
         onOpenMessage={handleOpenAgentMessage}
         conversations={
           <ConversationList
             contacts={contacts}
-            selectedKey={selectedKey}
+            feedActive={feedOpen}
+            feedUnread={feedUnread}
+            onToggleFeed={toggleFeed}
+            selectedKey={feedOpen ? null : selectedKey}
             onSelectKey={handleSelectRow}
             onGroupSettings={openRowSettings}
             filter={filter}
@@ -231,6 +253,11 @@ export default function Home() {
           />
         }
       >
+        {(feedOpen || feedLoaded) && (
+          <FeedPane key={"feed:" + accountId} controller={feed} active={feedOpen} onClose={toggleFeed}
+            onLogin={handleLogin} loginPending={loginPending} />
+        )}
+        <Activity mode={feedOpen ? "hidden" : "visible"}>
         <MessagePane
           key={paneKey}
           onReply={replyToMessage}
@@ -264,8 +291,9 @@ export default function Home() {
           onRetryMessages={retryActiveConversationMessages}
           currentUser={currentUser}
         />
+        </Activity>
         {accountId && (
-          <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedContact ? selectedKey : null} onSend={sendMessage} />
+          <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedContact && !feedOpen ? selectedKey : null} onSend={sendMessage} />
         )}
       </WorkspacePanels>
 

@@ -14,6 +14,8 @@ import {
   CloudOff,
   Eye,
   EyeOff,
+  Newspaper,
+  ChevronRight,
   ShieldCheck,
   LogIn,
   RefreshCw,
@@ -52,6 +54,9 @@ import { resolveMessageKind } from "./message-presentation";
 import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
 
 interface ConversationListProps {
+  feedActive: boolean;
+  feedUnread: boolean;
+  onToggleFeed: () => void;
   contacts: WeiboContact[];
   selectedKey: string | null;
   onSelectKey: (conversationKey: string | null) => void;
@@ -289,6 +294,9 @@ const ConversationRow = React.memo(function ConversationRow({
 });
 
 export const ConversationList = React.memo(function ConversationList({
+  feedActive,
+  feedUnread,
+  onToggleFeed,
   contacts,
   selectedKey,
   onSelectKey,
@@ -364,7 +372,16 @@ export const ConversationList = React.memo(function ConversationList({
         </div>
       </div>
 
-      <div className="border-b border-border p-2.5">
+      <div className="space-y-2 border-b border-border p-2.5">
+        <Button type="button" variant="ghost" aria-label="关注动态" aria-pressed={feedActive}
+          onClick={onToggleFeed}
+          className={cn("h-9 w-full justify-start gap-2.5 px-2.5 text-sm hover:bg-surface-hover",
+            feedActive && "bg-card font-semibold text-accent-foreground shadow-2xs hover:bg-card")}>
+          <Newspaper className="size-4 text-primary" />
+          关注动态
+          {feedUnread && <span data-testid="feed-unread" role="status" aria-label="有新微博" className="size-2 rounded-full bg-destructive" />}
+          <ChevronRight className={cn("ms-auto size-3.5 text-muted-foreground", feedActive && "rotate-90")} />
+        </Button>
         <InputGroup className="bg-card shadow-2xs">
           <InputGroupAddon>
             <Search className="size-3.5 text-muted-foreground" />

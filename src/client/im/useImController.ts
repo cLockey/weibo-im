@@ -1,18 +1,22 @@
-import { useState, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
+import { useState, useEffect, useEffectEvent, useLayoutEffect, useSyncExternalStore } from "react";
 import { getContactConversationKey } from "@/domain/im/conversation";
 import { ImController, EMPTY_VIEW, ControllerOptions } from "@/client/im/controller";
 
 export type { ConversationViewState } from "@/client/im/controller";
 
-export function useImController(options: ControllerOptions) {
+export function useImController(options: ControllerOptions, chatVisible = true) {
   const [controller] = useState(() => new ImController(options));
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
 
   useLayoutEffect(() => { controller.configure(options); }, [controller, options]);
 
+  const acknowledgeVisibleChat = useEffectEvent(() => {
+    if (chatVisible) void controller.acknowledge();
+  });
+
   useEffect(() => {
     controller.start();
-    const onVisible = () => { void controller.acknowledge(); };
+    const onVisible = () => acknowledgeVisibleChat();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
@@ -20,7 +24,7 @@ export function useImController(options: ControllerOptions) {
     };
   }, [controller]);
 
-  useEffect(() => { void controller.acknowledge(); }, [controller, snapshot]);
+  useEffect(() => { acknowledgeVisibleChat(); }, [chatVisible, snapshot]);
 
   return {
     ...snapshot,
