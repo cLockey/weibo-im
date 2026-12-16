@@ -8,6 +8,7 @@ import {
 } from "@/domain/im/conversation";
 import { getMessageId, getMessageSenderId, mergeMessages, isMessageMention } from "@/domain/im/message";
 import { readDesktopReminder, writeDesktopReminder } from "./desktop-group-reminder";
+import { newerThan, readPosition, savePosition } from "./local-unread";
 import type { DesktopGroupReminder } from "@/types/im";
 import { canRevealMessage, hidesBanner, type BannerFilter } from "@/domain/im/banner-filter";
 import { contactGroupRules, groupException, matchesDesktopReminder } from "@/domain/im/group-notifications";
@@ -168,10 +169,10 @@ export class ImController {
   private contactVersions = new Map<string, number>();
   private mentionVersions = new Map<string, number>();
   private acknowledgedLatest = new Map<string, string>();
-  // Locally retained badges have a reported count of zero. Track the last counted preview
+  // Locally retained badges may exceed the reported count. Track the last counted preview
   // so that a withdrawal can subtract it only once, even if newer previews arrive.
   private retainedUnread = new Map<string, string>();
-  private pendingGroupHistory = new Map<string, string>();
+  private pendingGroupHistory = new Map<string, { after: string; count: number; remind: boolean }>();
   private notified = new Set<string>();
   // History and contact summaries are polled independently. Keep only live messages which
   // might acquire an official reminder label in the other response.
@@ -284,8 +285,12 @@ export class ImController {
 
   private updateContact(key: string, update: (contact: WeiboContact) => WeiboContact) {
     this.contactVersions.set(key, (this.contactVersions.get(key) || 0) + 1);
-    this.publish({ contacts: this.snapshot.contacts.map(contact =>
-      getContactConversationKey(contact) === key ? update(contact) : contact) });
+    this.publish({ contacts: this.snapshot.contacts.map(contact => {
+      if (getContactConversationKey(contact) !== key) return contact;
+      const next = update(contact);
+      savePosition(this.snapshot.accountId, next, this.acknowledgedLatest.get(key) ?? "", this.retainedUnread.get(key));
+      return next;
+    }) });
   }
 
   private cancelSelection() {
@@ -408,50 +413,69 @@ export class ImController {
         this.resetAccount("账号已切换，已清除旧会话状态");
       }
       const existing = new Map(this.snapshot.contacts.map(contact => [getContactConversationKey(contact), contact]));
-      const previouslyRetained = this.retainedUnread;
+      const previouslyRetained = new Map(this.retainedUnread);
+      const restored = new Map<string, WeiboContact>();
       const retained = new Map<string, string>();
       const refreshedContacts = result.contacts.map(contact => {
         const key = getContactConversationKey(contact);
-        const previous = existing.get(key);
+        let previous = existing.get(key);
         const group = contact.user.type === 2;
         this.forgetWithdrawn(key, contact.message);
         const custom = group && contactGroupRules(contact)?.mode === "custom";
         const desktopReminder = group ? previous?.desktopReminder ?? readDesktopReminder(result.accountId, String(contact.user.id)) : undefined;
         if (desktopReminder) contact = { ...contact, desktopReminder };
-        if (!previous) return custom ? { ...contact, isMuted: true } : contact;
+        if (!previous) {
+          if (custom) contact = { ...contact, isMuted: true };
+          const saved = readPosition(result.accountId, key);
+          if (!saved) return contact;
+          if (saved.readThrough) this.acknowledgedLatest.set(key, saved.readThrough);
+          previouslyRetained.set(key, saved.countedPreview);
+          // Never carry a name or message body over from another session.
+          previous = { ...contact, unread_count: saved.count, hasMention: saved.mention,
+            message: { id: saved.latest, isSelf: saved.countedPreview !== saved.latest } };
+          restored.set(key, previous);
+        }
         const changedDuringRequest = capturedVersions.get(key) !== this.contactVersions.get(key);
         const selected = key === this.snapshot.selectedKey;
         const previousId = getMessageId(previous.message);
         const summaryId = getMessageId(contact.message);
         const sameAcknowledgedMessage = this.acknowledgedLatest.get(key) === summaryId;
-        const keepBadge = previous.unread_count > 0 && !contact.unread_count;
-        const staleSummary = ((selected && contact.bannerFilter?.enabled) || keepBadge) && /^\d+$/.test(previousId) &&
-          /^\d+$/.test(summaryId) && BigInt(summaryId) < BigInt(previousId);
+        const staleSummary = newerThan(previousId, summaryId);
         const keepSummary = changedDuringRequest || sameAcknowledgedMessage || staleSummary || (selected && !contact.bannerFilter);
-        // A background zero is not a read receipt. Only a full history recount can
-        // exclude multiple arrivals. A matching preview alone accounts for at most one.
-        if (keepBadge) {
+        const incoming = !keepSummary && newerThan(summaryId, previousId) && !contact.message.isSelf &&
+          !contact.message.summaryOnly && !excludedPreview(contact);
+        // A preview proves one arrival. The list total can supplement that lower
+        // bound, but a smaller total isn't a local read receipt.
+        const minimum = previous.unread_count + (incoming ? 1 : 0);
+        // Only a verified filter range can exclude multiple arrivals.
+        if (minimum > contact.unread_count) {
           const countedId = previouslyRetained.get(key) ?? previousId;
           const filtered = contact.filteredUnread;
           const allFiltered = !keepSummary && filtered && filtered.count >= previous.unread_count &&
             /^\d+$/.test(countedId) && /^\d+$/.test(filtered.firstId) && BigInt(filtered.firstId) <= BigInt(countedId);
           const subtract = !keepSummary && !!countedId && countedId === summaryId && !previous.message.isSelf && !contact.message.isSelf &&
             !excludedPreview(previous) && excludedPreview(contact);
-          const count = allFiltered ? 0 : previous.unread_count - (subtract ? 1 : 0);
+          const count = allFiltered ? contact.unread_count : minimum - (subtract ? 1 : 0);
           if (count) {
-            retained.set(key, subtract ? "" : countedId);
-            contact = { ...contact, unread_count: count, hasMention: previous.hasMention };
+            retained.set(key, incoming ? summaryId : subtract ? "" : countedId);
+            contact = { ...contact, unread_count: count, hasMention: previous.hasMention || contact.hasMention };
           }
         }
         if (changedDuringRequest) contact = { ...contact, bannerFilter: previous.bannerFilter };
         return { ...contact, isMuted: group ? custom || contact.isMuted : previous.isMuted,
           ...(changedDuringRequest && group ? { groupNotificationSetting: previous.groupNotificationSetting, isMuted: previous.isMuted } : {}),
-          ...(keepSummary ? { message: previousId === summaryId && contact.message.groupNotice
+          ...(keepSummary ? { message: !existing.has(key) && !staleSummary ? contact.message : previousId === summaryId && contact.message.groupNotice
             ? { ...previous.message, groupNotice: contact.message.groupNotice } : previous.message,
             unread_count: previous.unread_count, hasMention: previous.hasMention } : {}) };
       });
       const contacts = reconcileContacts(this.snapshot.contacts, refreshedContacts);
       this.retainedUnread = retained;
+      for (const contact of contacts) {
+        const key = getContactConversationKey(contact);
+        if (existing.get(key) !== contact) {
+          savePosition(result.accountId, contact, this.acknowledgedLatest.get(key) ?? "", retained.get(key));
+        }
+      }
       if (wasEmpty || !existing.size) {
         contacts.forEach(contact => this.notified.add(getContactConversationKey(contact) + ":" + getMessageId(contact.message)));
       }
@@ -477,10 +501,10 @@ export class ImController {
         this.closeConversation();
       }
       // An empty pane is an intentional selection. All conversations still receive background reminders.
-      if (!wasEmpty) {
+      if (!wasEmpty || restored.size) {
         for (const contact of contacts) {
           const key = getContactConversationKey(contact);
-          const previous = existing.get(key);
+          const previous = existing.get(key) ?? restored.get(key);
           if (!previous || key === this.snapshot.selectedKey) {
             this.pendingGroupHistory.delete(key);
             continue;
@@ -490,15 +514,21 @@ export class ImController {
           const local = contact.desktopReminder;
           const readHistory = contact.bannerFilter?.enabled || (local ? !local.enabled || local.members.length > 0 || local.keywords.length > 0 ||
             local.mentions || local.redPackets || local.airborne : contactGroupRules(contact)?.mode === "custom");
-          if (readHistory && changed && /^\d+$/.test(getMessageId(previous.message)) && !this.pendingGroupHistory.has(key)) {
-            this.pendingGroupHistory.set(key, getMessageId(previous.message));
+          const after = getMessageId(previous.message);
+          const remind = !!readHistory && !restored.has(key);
+          if (changed && !remind && !restored.has(key)) {
+            const reported = result.contacts.find(row => getContactConversationKey(row) === key)?.unread_count;
+            if (local || (reported && contact.unread_count > previous.unread_count)) this.notify(contact, contact.message);
           }
-          if (readHistory && this.pendingGroupHistory.has(key)) {
-            await this.notifyGroupHistory(contact, this.pendingGroupHistory.get(key)!, request.signal);
+          // One summary may hide a burst. Reuse the reminder walk, pinning the count
+          // before the first changed preview so a retry cannot add its preview twice.
+          if (after !== "0" && newerThan(latest, after) && !this.pendingGroupHistory.has(key)) {
+            this.pendingGroupHistory.set(key, { after, count: previous.unread_count, remind });
+          }
+          const pending = this.pendingGroupHistory.get(key);
+          if (pending && result.upstream.status === "ok") {
+            await this.reconcileHistory(contact, pending, request.signal);
             if (request.signal.aborted) return;
-          } else if (changed) {
-            const baseline = previouslyRetained.has(key) ? 0 : previous.unread_count;
-            if (local || (!retained.has(key) && contact.unread_count > baseline)) this.notify(contact, contact.message);
           }
         }
       }
@@ -533,6 +563,7 @@ export class ImController {
 
   selectConversation = (key: string) => {
     if (!this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) return;
+    this.pendingGroupHistory.delete(key);
     this.cancelSelection();
     this.conversationAccess.set(key, ++this.accessSequence);
     this.publish({ selectedKey: key });
@@ -627,12 +658,26 @@ export class ImController {
       const headIds = new Set(result.messages.map(getMessageId));
       const overlap = cached?.messages.some(message => headIds.has(getMessageId(message)));
       const messages = mergeMessages(overlap ? cached!.messages : [], result.messages);
+      // Opening a conversation can reveal messages newer than the last inbox
+      // preview. Advance the same cursor used by polling and read receipts.
+      const currentContact = this.snapshot.contacts.find(row => getContactConversationKey(row) === key)!;
+      const preview = getMessageId(currentContact.message);
+      const newest = messages.at(-1);
+      let initialUnreadCount = currentContact.unread_count;
+      if (newest && newerThan(getMessageId(newest), preview) && preview !== "0") {
+        const arrivals = messages.filter(row => newerThan(getMessageId(row), preview) &&
+          !row.isSelf && !row.isRecalled && row.kind !== "recalled" && !hidesBanner(currentContact.bannerFilter, row));
+        initialUnreadCount += arrivals.length;
+        if (arrivals.length) this.retainedUnread.set(key, getMessageId(arrivals[arrivals.length - 1]));
+        this.updateContact(key, row => ({ ...row, message: newest, unread_count: initialUnreadCount,
+          hasMention: row.hasMention || arrivals.some(m => isMessageMention(m)) }));
+      }
       // Keep the older cursor only when the two windows join; never page across an unseen gap.
       const keepTail = overlap && result.hasMore && cached?.nextCursor && result.nextCursor &&
         /^\d+$/.test(cached.nextCursor) && /^\d+$/.test(result.nextCursor) && BigInt(cached.nextCursor) < BigInt(result.nextCursor);
       this.publish({ messagesUpstream: result.upstream });
       this.patchView(key, { messages, loading: false, hasMoreHistory: keepTail ? cached.hasMoreHistory : result.hasMore,
-        nextCursor: keepTail ? cached.nextCursor : result.nextCursor, openingLatestId: openingUnread > 0 && messages.length
+        nextCursor: keepTail ? cached.nextCursor : result.nextCursor, initialUnreadCount, openingLatestId: initialUnreadCount > 0 && messages.length
           ? getMessageId(messages[messages.length - 1]) : null });
       this.schedulePoll();
     } catch (error) {
@@ -772,19 +817,22 @@ export class ImController {
           },
         });
       }
-      const received = fresh.filter(message => !message.isSelf && !hidesBanner(priorContact?.bannerFilter, message));
+      const received = fresh.filter(message => !message.isSelf && !message.isRecalled && message.kind !== "recalled" &&
+        !hidesBanner(priorContact?.bannerFilter, message));
       const summaryId = priorContact && getMessageId(priorContact.message);
-      const uncounted = priorContact?.bannerFilter?.enabled && summaryId && /^\d+$/.test(summaryId)
-        ? received.filter(message => BigInt(getMessageId(message)) > BigInt(summaryId) ||
+      const uncounted = priorContact && summaryId && /^\d+$/.test(summaryId)
+        ? received.filter(message => newerThan(getMessageId(message), summaryId) ||
             (getMessageId(message) === summaryId && priorContact.message.summaryOnly)) : received;
       if (fresh.length) {
-        const mentioned = received.some(message => isMessageMention(message));
+        if (uncounted.length) this.retainedUnread.set(key, getMessageId(uncounted[uncounted.length - 1]));
+        const mentioned = uncounted.some(message => isMessageMention(message));
         if (mentioned) this.mentionVersions.set(key, (this.mentionVersions.get(key) || 0) + 1);
         this.updateContact(key, contact => ({ ...contact,
-          message: messages[messages.length - 1], unread_count: contact.unread_count + uncounted.length,
+          message: newerThan(getMessageId(contact.message), getMessageId(messages[messages.length - 1]))
+            ? contact.message : messages[messages.length - 1], unread_count: contact.unread_count + uncounted.length,
           hasMention: contact.hasMention || mentioned }));
         const contact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key)!;
-        received.forEach(message => this.notify(contact, message));
+        uncounted.forEach(message => this.notify(contact, message));
       }
       const currentContact = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
       if (currentContact) {
@@ -834,7 +882,8 @@ export class ImController {
 
   markCurrentConversationAsRead = () => this.acknowledge(true);
 
-  private async notifyGroupHistory(contact: WeiboContact, baseline: string, signal: AbortSignal) {
+  private async reconcileHistory(contact: WeiboContact, pending: { after: string; count: number; remind: boolean }, signal: AbortSignal) {
+    const { after: baseline, remind } = pending;
     const account = this.snapshot.accountId;
     const key = getContactConversationKey(contact);
     const latest = getMessageId(contact.message);
@@ -846,7 +895,10 @@ export class ImController {
     const fresh: WeiboMessage[] = [];
     let cursor = String(BigInt(latest) + BigInt(1));
     try {
-      for (;;) {
+      for (let index = 0; ; index++) {
+        // Bound background work after long offline stretches. A partial window
+        // still establishes a lower bound. Existing custom reminders need every page.
+        if (!remind && index === 3) break;
         const page = await transport.fetchMessages({ ...parseConversationKey(key), count: 100, maxMid: cursor,
           signal, expectedAccountId: account });
         if (signal.aborted || account !== this.snapshot.accountId || !this.running) return;
@@ -864,14 +916,25 @@ export class ImController {
         cursor = page.nextCursor;
       }
       const current = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
-      if (!current || this.pendingGroupHistory.get(key) !== baseline) return;
+      if (!current || this.pendingGroupHistory.get(key) !== pending || key === this.snapshot.selectedKey ||
+          getMessageId(current.message) !== latest) return;
       if (current.bannerFilter?.enabled && current.bannerFilter.keys.length &&
           (fresh.some(message => message.summaryOnly) || !fresh.some(message => getMessageId(message) === latest))) return;
-      mergeMessages(current.bannerFilter?.enabled ? [] : [contact.message], fresh).forEach(message => this.notify(current, message));
+      const rows = mergeMessages(current.bannerFilter?.enabled ? [] : [contact.message], fresh);
+      const arrivals = rows.filter(row => !row.isSelf && !row.isRecalled && row.kind !== "recalled" &&
+        !row.summaryOnly && !hidesBanner(current.bannerFilter, row));
+      const total = pending.count + arrivals.length;
+      const mention = arrivals.some(row => isMessageMention(row));
+      if (arrivals.length && (total > current.unread_count || (mention && !current.hasMention))) {
+        this.retainedUnread.set(key, getMessageId(arrivals[arrivals.length - 1]));
+        this.updateContact(key, row => ({ ...row, unread_count: Math.max(total, row.unread_count),
+          hasMention: row.hasMention || mention }));
+      }
+      if (remind) rows.forEach(message => this.notify(current, message));
       this.pendingGroupHistory.delete(key);
     } catch { /* Keep the baseline for the next successful contacts refresh. */ }
     finally {
-      if (!signal.aborted && this.running && account === this.snapshot.accountId && this.pendingGroupHistory.get(key) === baseline) {
+      if (remind && !signal.aborted && this.running && account === this.snapshot.accountId && this.pendingGroupHistory.get(key) === pending) {
         const current = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
         if (current?.desktopReminder && !current.bannerFilter?.enabled) this.notify(current, contact.message, "partial-summary");
       }

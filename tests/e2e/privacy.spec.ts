@@ -51,11 +51,11 @@ test("an unopened avatar, unread total and filter survive a zero-count contacts 
   const total = page.getByLabel("会话筛选").getByText("1", { exact: true });
   await expect(group.getByTestId("conversation-unread-badge")).toHaveText("1");
   await page.getByRole("button", { name: "开启隐私模式" }).click();
-  await expect(group).toHaveAccessibleName("群聊 1，未读");
+  await expect(group).toHaveAccessibleName("群聊 1，未读 1 条");
   first = false;
   await page.clock.fastForward(12_500);
-  await expect(group).toHaveAccessibleName("群聊 3，未读");
-  await expect(group.getByTestId("conversation-unread-dot")).toBeVisible();
+  await expect(group).toHaveAccessibleName("群聊 3，未读 1 条");
+  await expect(group.getByTestId("conversation-unread-badge")).toHaveText("1");
   await expect(total).toBeVisible();
   await page.getByLabel("会话筛选").getByRole("button", { name: /^未读/ }).click();
   await expect(group).toBeVisible();
@@ -66,6 +66,22 @@ test("an unopened avatar, unread total and filter survive a zero-count contacts 
   await expect(total).toHaveCount(0);
   await expect(group).toHaveCount(0);
   expect(getRecordedReads()).toMatchObject([{ id: "101", isGroup: true }]);
+});
+
+test("privacy shows exact counts on avatars and in the unread total even above 99", async ({ page }) => {
+  const contacts = SYNTHETIC_CONTACTS_RESPONSE.contacts.map((row, index) => ({
+    ...row, unread_count: [0, 33, 125][index],
+  }));
+  await setupDeterministicMocks(page, { contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE, contacts } });
+  await page.goto("/");
+  await page.getByRole("button", { name: "开启隐私模式" }).click();
+  await expect(page.getByTestId("conversation-group-101")).toHaveText("");
+  await expect(page.getByTestId("conversation-group-202")).toHaveText("33");
+  const dm = page.getByTestId("conversation-dm-303");
+  await expect(dm).toHaveText("125");
+  await expect(page.getByLabel("会话筛选").getByText("158", { exact: true })).toBeVisible();
+  await expect(dm).toHaveAccessibleName("私信 3，未读 125 条");
+  await expect(page.locator("body")).not.toContainText(/河湾读书群|河湾分享群|用户小明|最新消息/);
 });
 
 test("privacy mode masks an open chat and Agent scope, persists on reload and restores identities on exit", async ({ page }) => {
@@ -102,7 +118,7 @@ test("privacy mode masks an open chat and Agent scope, persists on reload and re
   await expect(account.locator("img")).toHaveCount(0);
   await expect(selfAvatar).toHaveCount(0);
   for (const row of [group, page.getByTestId("conversation-group-202"), dm]) {
-    await expect(row).toHaveText("");
+    await expect(row).toHaveText(/^\d*$/);
     await expect(row).not.toHaveAccessibleName(names);
     await expect(row.locator("img")).toBeVisible();
     await expect(row.locator("img")).not.toHaveAttribute("alt", names);
@@ -118,7 +134,7 @@ test("privacy mode masks an open chat and Agent scope, persists on reload and re
   await page.reload();
   await expect(account).toHaveText("隐私模式");
   await expect(page.getByTestId("empty-conversation")).toBeVisible();
-  await expect(dm).toHaveText("");
+  await expect(dm).toHaveText("2");
   await dm.click();
   await expect(title).toHaveText("私信 · ****");
   await expect(page.getByTestId("message-3001")).toContainText("私信消息内容");

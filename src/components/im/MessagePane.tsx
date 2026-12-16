@@ -146,6 +146,7 @@ interface MessagePaneProps {
   onSaveDesktopReminder: (accountId: string, id: string, rule: DesktopGroupReminder) => void;
   onBannerFilterSaved: (accountId: string, id: string, filter: BannerFilter) => void;
   onToggleMute: (conversationKey: string, muted?: boolean, setting?: string) => void;
+  onLatestVisible: () => void;
   onMarkRead: () => void;
   onRetryMessages: () => void;
   jumpToMessageId?: string;
@@ -178,6 +179,7 @@ export const MessagePane = React.memo(function MessagePane({
   onToggleMute,
   onSaveDesktopReminder,
   onBannerFilterSaved,
+  onLatestVisible,
   onMarkRead,
   onRetryMessages,
   jumpToMessageId,
@@ -904,19 +906,19 @@ export const MessagePane = React.memo(function MessagePane({
       distanceFromBottom: Math.round(distanceFromBottom * 100) / 100,
     });
     setShowScrollBottom(renderedWindow.end < messages.length || distanceFromBottom > 240);
-    const userReachedBottom = distanceFromBottom < 100 &&
+    const userReachedBottom = distanceFromBottom <= 2 &&
       historyWheelDirectionRef.current === "down";
     if (userReachedBottom && historyAdjustmentRef.current) {
       stopHistoryAdjustment();
       recordHistoryScrollDiagnostic("history-adjustment-cancelled", { reason: "user-reached-bottom" });
     }
     setPinnedToBottom(
-      renderedWindow.end === messages.length && distanceFromBottom < 100 &&
+      renderedWindow.end === messages.length && distanceFromBottom <= 2 &&
         (!historyAdjustmentRef.current || userReachedBottom),
       "scroll-derived"
     );
 
-    if (distanceFromBottom < 100 && conversationKey && unreadBoundaryIndex >= 0 && !historyAdjustmentRef.current) {
+    if (distanceFromBottom <= 2 && conversationKey && unreadBoundaryIndex >= 0 && !historyAdjustmentRef.current) {
       setDismissedJumpKey(conversationKey);
     }
 
@@ -1190,6 +1192,45 @@ export const MessagePane = React.memo(function MessagePane({
       )}
     </aside>
   ) : null;
+
+  // Measure after the initial unread jump and any pending layout corrections.
+  // The end of a historical page or an older rendered slice isn't the live end.
+  useEffect(() => {
+    const container = streamContainerRef.current;
+    if (!container || !conversationKey || !contact || !(currentUnreadCount || contact.hasMention) ||
+        loading || error || readState === "pending" || readState === "error" || page || jumpToMessageId ||
+        viewer.selectedIndex >= 0 || renderedWindow.end !== messages.length || !messages.length) return;
+    const latest = getMessageId(live[live.length - 1]);
+    const summary = getMessageId(contact.message);
+    if (/^\d+$/.test(summary) && /^\d+$/.test(latest) && BigInt(summary) > BigInt(latest) &&
+        !hidesBanner(contact.bannerFilter, contact.message)) return;
+    const check = () => {
+      if (container !== streamContainerRef.current || positionedConversationRef.current !== conversationKey ||
+          pendingScrollTargetRef.current || historyAdjustmentRef.current || container.clientHeight <= 0 ||
+          container.scrollHeight - container.scrollTop - container.clientHeight > 2) return;
+      onLatestVisible();
+    };
+    // An initial jump to the first unread can leave scrollTop at zero, so
+    // there may be no scroll event to reveal the shortcut back to the end.
+    const observer = new ResizeObserver(() => {
+      if (container.clientHeight > 0) {
+        setShowScrollBottom(container.scrollHeight - container.clientHeight - container.scrollTop > 240);
+        check();
+      }
+    });
+    observer.observe(container);
+    container.addEventListener("scroll", check);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    check();
+    return () => {
+      observer.disconnect();
+      container.removeEventListener("scroll", check);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [contact, conversationKey, currentUnreadCount, error, jumpToMessageId, live, loading, messages.length,
+    onLatestVisible, page, readState, renderedWindow.end, viewer.selectedIndex]);
 
   if (!contact || !conversationKey) {
     return <div data-testid="empty-conversation" className="flex-1 bg-background" />;

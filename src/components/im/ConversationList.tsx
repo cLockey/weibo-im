@@ -105,10 +105,6 @@ function formatSyncTime(unixSeconds: number): string {
   return `${String(syncedAt.getMonth() + 1)}月${String(syncedAt.getDate())}日 ${time}`;
 }
 
-function formatUnreadCount(count: number): string {
-  return count > 99 ? "99+" : String(count);
-}
-
 /**
  * Icon-only header action.
  *
@@ -208,7 +204,7 @@ const ConversationRow = React.memo(function ConversationRow({
       variant="ghost"
       data-testid={getConversationTestId(isGroup, contact.user.id)}
       aria-pressed={selected}
-      aria-label={privacy ? `${isGroup ? "群聊" : "私信"} ${position}${hasUnread ? "，未读" : ""}` : undefined}
+      aria-label={privacy ? `${isGroup ? "群聊" : "私信"} ${position}${hasUnread ? `，未读 ${contact.unread_count} 条` : ""}` : undefined}
       onClick={() => onSelect(selected ? null : conversationKey)}
       className={privacy ? cn(
         "relative h-14 w-full rounded-xl p-2 hover:bg-surface-hover",
@@ -232,7 +228,12 @@ const ConversationRow = React.memo(function ConversationRow({
       />
 
       {privacy ? (
-        hasUnread && <span data-testid="conversation-unread-dot" aria-hidden className="absolute top-2 left-1/2 ml-3 size-2 rounded-full bg-destructive ring-2 ring-secondary" />
+        hasUnread && (
+          <Badge data-testid="conversation-unread-badge" aria-hidden
+            className={cn(UNREAD_BADGE_CLASSES, "absolute top-1 right-0.5 text-2xs tabular-nums ring-2 ring-secondary")}>
+            {contact.unread_count}
+          </Badge>
+        )
       ) : (
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex items-baseline justify-between gap-1">
@@ -276,7 +277,7 @@ const ConversationRow = React.memo(function ConversationRow({
                 data-testid="conversation-unread-badge"
                 className={cn(UNREAD_BADGE_CLASSES, "text-2xs shadow-2xs")}
               >
-                {formatUnreadCount(contact.unread_count)}
+                {contact.unread_count}
               </Badge>
             )}
           </span>
@@ -442,7 +443,7 @@ export const ConversationList = React.memo(function ConversationList({
             {item.value === "all" ? `全部 (${String(totalCount)})` : item.label}
             {item.value === "unread" && unreadCount > 0 && (
               <Badge className={cn(UNREAD_BADGE_CLASSES, "text-3xs")}>
-                {formatUnreadCount(unreadCount)}
+                {unreadCount}
               </Badge>
             )}
           </ToggleGroupItem>

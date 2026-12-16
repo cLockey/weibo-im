@@ -61,12 +61,60 @@ beforeEach(async () => {
 afterEach(() => { controller.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe("Astro state-machine acceptance", () => {
+  it("retains a local total across smaller upstream totals, restarts and delayed read snapshots", async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    const refresh = async (count: number) => {
+      vi.mocked(transport.fetchContacts).mockResolvedValue({ ok: true, accountId: "test-account",
+        contacts: [contacts[0], contact("202", count)], upstream: upstreamOk });
+      await controller.refreshContacts();
+    };
+    const restart = async () => {
+      controller.stop();
+      controller = new ImController({ onToast: toasts, settings: notifications.DEFAULT_SETTINGS });
+      controller.start();
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    for (const count of [8, 3, 0]) {
+      await refresh(count);
+      expect(controller.getSnapshot().contacts[1].unread_count).toBe(8);
+    }
+    await restart();
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(8);
+    expect(JSON.stringify([...storage])).not.toContain("message-2023");
+    await controller.selectConversation("group:202");
+    await controller.markCurrentConversationAsRead();
+    await refresh(8);
+    await restart();
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(0);
+    expect(transport.postRead).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts each new incoming id once, ignoring old rows, self and recalls", async () => {
+    vi.mocked(transport.fetchPoll).mockResolvedValue({ ok: true, accountId: "test-account",
+      conversationKey: "group:101", upstream: upstreamOk,
+      newMessages: [message("1012", 9), message("1014", 11), message("1014", 11), message("1015", 11),
+        { ...message("1016", 12), isSelf: true }, { ...message("1017", 13), isRecalled: true }] });
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(5);
+    controller.closeConversation();
+    await controller.refreshContacts();
+    expect(controller.getSnapshot().contacts[0].unread_count).toBe(5);
+    expect(toasts).toHaveBeenCalledTimes(2);
+  });
+
   it.each([2, 1])("keeps a background unread through repeated zero counts until the desktop confirms it (type %i)", async type => {
     const row = { ...contacts[1], user: { ...contacts[1].user, type }, unread_count: 1, hasMention: true };
     const key = type === 2 ? "group:202" : "dm:202";
     const refresh = (entry: WeiboContact) => vi.mocked(transport.fetchContacts).mockResolvedValue({
       ok: true, accountId: "test-account", contacts: [contacts[0], entry], upstream: upstreamOk,
     });
+    // Start with exactly one unread on this account, independent of the five on the fixture account.
+    vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId: "empty-account", contacts: [], upstream: upstreamOk });
+    await controller.refreshContacts();
     refresh(row);
     await controller.refreshContacts();
     const zero = { ...row, unread_count: 0, hasMention: false };
@@ -94,7 +142,7 @@ describe("Astro state-machine acceptance", () => {
     controller.closeConversation();
     refresh({ ...next, unread_count: 0 });
     await controller.refreshContacts();
-    expect(controller.getSnapshot().contacts[1].unread_count).toBe(1);
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(2);
     vi.mocked(transport.fetchMessages).mockResolvedValueOnce({ ...page("202", [next.message]), conversationKey: key });
     vi.mocked(transport.postRead).mockResolvedValueOnce({ ...acknowledgement("202"), conversationKey: key });
     await controller.selectConversation(key);
@@ -114,7 +162,7 @@ describe("Astro state-machine acceptance", () => {
     await refresh("2022");
     expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 5, message: { id: "2023" } });
     await refresh("2024");
-    expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 5, message: { id: "2024" } });
+    expect(controller.getSnapshot().contacts[1]).toMatchObject({ unread_count: 6, message: { id: "2024" } });
     expect(toasts).not.toHaveBeenCalled();
     expect(transport.postRead).not.toHaveBeenCalled();
   });
@@ -152,7 +200,7 @@ describe("Astro state-machine acceptance", () => {
         contacts: [contacts[0], entry], upstream: upstreamOk });
       await controller.refreshContacts();
     }
-    expect(controller.getSnapshot().contacts[1].unread_count).toBe(1);
+    expect(controller.getSnapshot().contacts[1].unread_count).toBe(5);
   });
 
   it.each([
@@ -175,7 +223,7 @@ describe("Astro state-machine acceptance", () => {
 
   it("clears a single matching recall or banner exclusion and resets unread on account change", async () => {
     const { knownBanner } = await import("@/domain/im/banner-filter");
-    const refresh = async (entry: WeiboContact, accountId = "test-account") => {
+    const refresh = async (entry: WeiboContact, accountId = "single-unread-account") => {
       vi.mocked(transport.fetchContacts).mockResolvedValueOnce({ ok: true, accountId, contacts: [contacts[0], entry], upstream: upstreamOk });
       await controller.refreshContacts();
     };

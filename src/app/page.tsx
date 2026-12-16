@@ -87,6 +87,7 @@ export default function Home() {
     locateQuote,
     loadHistory,
     extendHistory,
+    acknowledgeVisibleChat,
     markCurrentConversationAsRead,
     retryActiveConversationMessages,
     retryContacts,
@@ -299,6 +300,7 @@ export default function Home() {
           onSaveDesktopReminder={saveDesktopReminder}
           onBannerFilterSaved={bannerFilterSaved}
           onToggleMute={toggleMute}
+          onLatestVisible={acknowledgeVisibleChat}
           onMarkRead={markCurrentConversationAsRead}
           onRetryMessages={retryActiveConversationMessages}
           currentUser={currentUser}
