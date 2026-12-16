@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { rasterContentType } from "@/domain/im/image-format";
 import type { UploadKind } from "@/domain/im/upload";
 import type { ConversationKey } from "@/types/api";
 import { UpstreamProtocolError } from "./errors";
@@ -25,7 +26,12 @@ export async function uploadAttachment(
   if (kind === "image") {
     // WebIM's pasted-image upload accepts a named blob bound directly to the recipient.
     const body = new FormData();
-    body.append("blob", file, file.name);
+    // Official clients recognize an APNG in this upload as an image under its PNG filename and MIME.
+    if (/\.apng$/i.test(file.name) && rasterContentType(new Uint8Array(await file.arrayBuffer())) === "image/apng") {
+      body.append("blob", file.slice(0, file.size, "image/png"), file.name.slice(0, -5) + ".png");
+    } else {
+      body.append("blob", file, file.name);
+    }
     const url = `${UPLOAD_URL}&${type === "group" ? "gid" : "uid"}=${id}`;
     return uploadedFid(await fetchUpstreamJson(url, cookie, 120_000, body));
   }

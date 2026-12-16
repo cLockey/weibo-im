@@ -12,7 +12,8 @@ import type { MessageKind } from "@/domain/im/message-kind";
 import { highlightRanges } from "@/domain/im/search";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
-import { HighlightedText, MessageSegments } from "./MessageSegments";
+import { HighlightedText, MessagePreviewText } from "./MessageInlineText";
+import { MessageSegments } from "./MessageSegments";
 import { MessageReactions } from "./MessageReactions";
 import { WeiboAvatar } from "./WeiboAvatar";
 
@@ -114,7 +115,7 @@ export const MessageNotice = React.memo(function MessageNotice({
 interface MessageBubbleProps {
   onReply: (message: WeiboMessage) => void;
   onLike?: (id: string, selected: boolean) => Promise<void>;
-  onOpenQuote: (reply: WeiboMessage) => void;
+  onOpenQuote: (reply: WeiboMessage, keyboardSource?: HTMLButtonElement) => void;
   quoteFeedback?: React.ReactNode;
   message: WeiboMessage;
   knownMentionNames?: readonly string[];
@@ -196,6 +197,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   const bubble = (
     <div
       data-slot="message-bubble"
+      {...(mixedMedia && { tabIndex: -1 })}
       className={cn(
         "min-w-0 rounded-2xl border px-3 py-1.5 text-sm leading-relaxed break-words shadow-2xs transition-colors duration-500",
         isSelf
@@ -270,9 +272,10 @@ export const MessageBubble = React.memo(function MessageBubble({
           </TextActionMenu>}
           {recalled && <span className="shrink-0 text-2xs text-muted-foreground">已撤回</span>}
         </div>
-        {message.quote && <button type="button" title="定位原消息" onClick={() => onOpenQuote(message)}
+        {message.quote && <button type="button" data-slot="message-quote" title="定位原消息"
+          onClick={event => onOpenQuote(message, event.detail === 0 ? event.currentTarget : undefined)}
           className="mt-1 max-w-sm cursor-pointer rounded-md border-l-2 border-border bg-muted px-2 py-1 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground focus-visible:outline-ring">
-          <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}{message.quote.text}</span>
+          <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}<MessagePreviewText text={message.quote.text} /></span>
         </button>}
         {quoteFeedback}
         {!!message.reactions?.length && <MessageReactions reactions={message.reactions}

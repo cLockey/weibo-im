@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { execFileSync, spawnSync } from "node:child_process";
 import { open } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +21,19 @@ import { confirmDownload, getDownloadedFile, stageDownload } from "@/server/stor
 import { downloadRecordedAttachment } from "@/server/file-download/download-records";
 import { fileIdentity } from "@/server/file-download/file-identity";
 import type { ServerSession } from "@/server/weibo/session";
+
+const requestAttachment = vi.hoisted(() => vi.fn());
+vi.mock("@/server/file-download/raw-response", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/server/file-download/raw-response")>(),
+  requestAttachment,
+}));
+
+function attachmentResponse(statusCode: number, body: string) {
+  return Object.assign(Readable.from([Buffer.from(body)]), {
+    statusCode, complete: true,
+    headers: { "content-type": "text/plain", "content-disposition": "attachment; filename=sample.txt" },
+  });
+}
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
@@ -67,6 +81,7 @@ beforeEach(() => {
   machine("a");
 });
 afterEach(() => {
+  requestAttachment.mockReset();
   vi.stubEnv("WEIBO_IM_DB", ":memory:");
   resetStoreForTests();
   vi.unstubAllEnvs();
@@ -159,25 +174,27 @@ describe("portable backup", () => {
     expect(current()).toBeNull();
     expect(db.prepare("select * from downloaded_files").all()).toEqual([]);
     expect(db.prepare("select * from backup_download_owners").all()).toEqual([]);
-    const fetchFile = vi.fn(async () => new Response("new copy", {
-      headers: { "content-type": "text/plain", "content-disposition": "attachment; filename=sample.txt" },
-    }));
-    vi.stubGlobal("fetch", fetchFile);
-    try {
-      const retry = await downloadRecordedAttachment(
-        { accountId: session.accountId, messageId: a, attachmentUrl: url }, session.cookie,
-      );
-      expect(fetchFile).toHaveBeenCalledTimes(1);
-      expect(retry.filename).toBe("sample (1).txt");
-      expect(readFileSync(retry.localPath, "utf8")).toBe("new copy");
-      expect(await backup("retried")).toMatchObject({ original: 1, missing: 0 });
-      expect(current()).toEqual(retry);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    requestAttachment.mockResolvedValueOnce(attachmentResponse(200, "new copy"));
+    const retry = await downloadRecordedAttachment(
+      { accountId: session.accountId, messageId: a, attachmentUrl: url }, session.cookie,
+    );
+    expect(requestAttachment).toHaveBeenCalledTimes(1);
+    expect(retry.filename).toBe("sample (1).txt");
+    expect(readFileSync(retry.localPath, "utf8")).toBe("new copy");
+    expect(await backup("retried")).toMatchObject({ original: 1, missing: 0 });
+    expect(current()).toEqual(retry);
     expect(readFileSync(localPath, "utf8")).toBe("modified");
     expect(readFileSync(path.join(root, "first"), "utf8")).toBe("previous");
     expect(readFileSync(path.join(root, "other"), "utf8")).toBe("foreign!");
+  });
+
+  it("does not count a partial attachment as an original during remote backup fill", async () => {
+    save(a, "file", { media_type: 5, fids: ["889"] });
+    requestAttachment.mockImplementation(async () => attachmentResponse(206, "part"));
+    const result = await exportArchive(path.join(root, "partial.zip"), session, "", true, op);
+    expect(requestAttachment).toHaveBeenCalledTimes(2);
+    expect(result.coverage).toEqual({ original: 0, thumbnail: 0, missing: 1 });
+    expect(getDatabase().prepare("select * from downloaded_files").all()).toEqual([]);
   });
 
   it("excludes unconfirmed and replaced files even on the backup snapshot connection", async () => {

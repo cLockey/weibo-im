@@ -82,6 +82,24 @@ describe("buildSearchSnippet", () => {
     expect(buildSearchSnippet("短消息", []).text).toBe("短消息");
     expect(buildSearchSnippet("", []).ranges).toEqual([]);
   });
+
+  it("keeps emoticons whole at both cuts and rebases matches inside their markers", () => {
+    const marker = "[/ee8194.png]";
+    const text = ("x".repeat(12) + marker + "y".repeat(12) + "hit").padEnd(96, "z") + marker + "x".repeat(100);
+    const firstHit = text.indexOf("hit");
+    const finalHit = text.lastIndexOf("8194");
+    const snippet = buildSearchSnippet(text, [
+      { start: firstHit, end: firstHit + 3 }, { start: finalHit, end: finalHit + 4 },
+    ]);
+    expect(snippet.text.startsWith("…" + marker)).toBe(true);
+    expect(snippet.text.endsWith(marker + "…")).toBe(true);
+    expect(snippet.ranges.map(r => snippet.text.slice(r.start, r.end))).toEqual(["hit", "8194"]);
+  });
+
+  it("keeps a Unicode emoji whole at the excerpt boundary", () => {
+    const text = "x".repeat(79) + "🐳" + "x".repeat(10);
+    expect(buildSearchSnippet(text, []).text).toBe("x".repeat(79) + "🐳…");
+  });
 });
 
 describe("formatCoverageTime", () => {

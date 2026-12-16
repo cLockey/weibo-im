@@ -1,6 +1,9 @@
 import { open, mkdir } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
 import { homedir } from "node:os";
 import path from "node:path";
+import { decodeAttachment, requestAttachment } from "./raw-response";
+import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES } from "@/domain/im/file-download";
 import {
   type ValidatedFileTarget,
   validateFileRedirectUrl,
@@ -35,9 +38,10 @@ export interface SavedFile {
   identity: { dev: bigint; ino: bigint; birthtimeNs: bigint };
 }
 
-export const MAX_FILE_BYTES = 100 * 1024 * 1024;
+export { MAX_FILE_BYTES };
 const MAX_REDIRECT_HOPS = 3;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const INCOMPLETE_FILE_MESSAGE = "\u6587\u4ef6\u4e0d\u5b8c\u6574\uff0c\u8bf7\u91cd\u8bd5";
 
 function fallbackFilename(target: URL): string {
   const fid = target.searchParams.get("fid")?.replace(/[^a-zA-Z0-9_-]/g, "");
@@ -74,88 +78,73 @@ export function safeFilename(contentDisposition: string | null, fallback: string
   return candidate.length > 0 && candidate.length <= 180 ? candidate : fallback;
 }
 
-async function fetchFile(target: ValidatedFileTarget, sessionCookie?: string | null): Promise<Response> {
+async function fetchFile(target: ValidatedFileTarget, sessionCookie?: string | null): Promise<IncomingMessage> {
   const headers: Record<string, string> = {
     Referer: "https://api.weibo.com/chat",
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130 Safari/537.36",
     Accept: "application/octet-stream,*/*;q=0.8",
+    "Accept-Encoding": "br, gzip, deflate",
   };
   if (target.category === "authenticated-file" && sessionCookie) {
     headers.Cookie = sessionCookie;
   }
+  const signal = AbortSignal.timeout(15_000);
   try {
-    return await fetch(target.url, {
-      method: "GET",
-      headers,
-      redirect: "manual",
-      signal: AbortSignal.timeout(15_000),
-    });
+    return await requestAttachment(target, { headers, signal });
   } catch (error: unknown) {
-    if (error instanceof DOMException && error.name === "TimeoutError") {
-      throw new UpstreamTimeoutError();
-    }
+    if (signal.aborted) throw new UpstreamTimeoutError();
     throw new UpstreamNetworkError(error instanceof Error ? error.message : "File fetch failed");
   }
 }
 
-async function readBoundedFile(response: Response): Promise<Uint8Array> {
-  const declaredLength = Number(response.headers.get("content-length") || 0);
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_FILE_BYTES) {
-    await response.body?.cancel();
-    throw new UpstreamProtocolError("File is too large to download");
-  }
-  if (!response.body) {
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength === 0 || bytes.byteLength > MAX_FILE_BYTES) {
-      throw new UpstreamProtocolError("File is empty or too large to download");
-    }
-    return bytes;
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+async function readBoundedFile(opened: OpenedFileResponse): Promise<Uint8Array> {
+  const { response, byteLength: declaredLength } = opened;
+  const chunks: Buffer[] = [];
   let byteLength = 0;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      byteLength += value.byteLength;
+    for await (const chunk of response) {
+      byteLength += chunk.byteLength;
       if (byteLength > MAX_FILE_BYTES) {
-        await reader.cancel("File exceeds download limit");
-        throw new UpstreamProtocolError("File is too large to download");
+        throw new UpstreamProtocolError(FILE_TOO_LARGE_MESSAGE);
       }
-      chunks.push(value);
+      chunks.push(chunk);
     }
   } catch (error: unknown) {
     if (error instanceof WeiboApiError) throw error;
-    throw new UpstreamNetworkError(error instanceof Error ? error.message : "File response stream failed");
-  } finally {
-    reader.releaseLock();
+    throw new UpstreamNetworkError("File response stream failed");
   }
-  if (byteLength === 0) throw new UpstreamProtocolError("Downloaded file is empty");
+  if (!response.complete || (declaredLength !== null && byteLength !== declaredLength)) {
+    throw new UpstreamProtocolError(INCOMPLETE_FILE_MESSAGE);
+  }
 
-  const bytes = new Uint8Array(byteLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
+  const encoded = Buffer.concat(chunks, byteLength);
+  chunks.length = 0;
+  let bytes: Buffer;
+  try {
+    bytes = await decodeAttachment(encoded, response.headers["content-encoding"], MAX_FILE_BYTES);
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") {
+      throw new UpstreamProtocolError(FILE_TOO_LARGE_MESSAGE);
+    }
+    throw new UpstreamProtocolError(INCOMPLETE_FILE_MESSAGE);
   }
+  if (bytes.byteLength === 0) throw new UpstreamProtocolError("Downloaded file is empty");
   return bytes;
 }
 
 interface OpenedFileResponse extends FileMetadata {
-  response: Response;
+  response: IncomingMessage;
 }
 
-function declaredFileLength(response: Response): number | null {
-  const header = response.headers.get("content-length");
-  if (!header) return null;
+function declaredFileLength(response: IncomingMessage): number | null {
+  const header = response.headers["content-length"];
+  if (header === undefined) return null;
   const byteLength = Number(header);
-  if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
+  if (!/^\d+$/.test(header) || !Number.isSafeInteger(byteLength)) {
     throw new UpstreamProtocolError("Remote file size is invalid");
   }
   if (byteLength > MAX_FILE_BYTES) {
-    throw new UpstreamProtocolError("File is too large to download");
+    throw new UpstreamProtocolError(FILE_TOO_LARGE_MESSAGE);
   }
   return byteLength;
 }
@@ -173,39 +162,44 @@ async function openFileResponse(
   const fallback = fallbackFilename(initialTarget.url);
   let currentTarget = initialTarget;
   let remainingRedirects = MAX_REDIRECT_HOPS;
-  let response: Response;
+  let response: IncomingMessage;
   let contentDisposition: string | null = null;
 
   for (;;) {
     response = await fetchFile(currentTarget, sessionCookie);
-    contentDisposition = response.headers.get("content-disposition") || contentDisposition;
-    if (!REDIRECT_STATUSES.has(response.status)) break;
+    contentDisposition = response.headers["content-disposition"] || contentDisposition;
+    if (!REDIRECT_STATUSES.has(response.statusCode ?? 0)) break;
     if (remainingRedirects-- === 0) {
-      await response.body?.cancel();
+      response.destroy();
       throw new UpstreamNetworkError("File download followed too many redirects");
     }
-    const location = response.headers.get("location");
+    const location = response.headers.location;
     if (!location) {
-      await response.body?.cancel();
+      response.destroy();
       throw new UpstreamProtocolError("Redirect without a location header");
     }
     try {
       currentTarget = validateFileRedirectUrl(new URL(location, currentTarget.url).toString());
     } catch {
-      await response.body?.cancel();
+      response.destroy();
       throw new UpstreamNetworkError("Redirect target is not a permitted file host");
     }
-    await response.body?.cancel();
+    response.destroy();
   }
 
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new UpstreamNetworkError(`Remote file fetch returned HTTP status ${response.status}`);
+  if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
+    response.destroy();
+    throw new UpstreamNetworkError(`Remote file fetch returned HTTP status ${response.statusCode}`);
   }
-  const contentType = (response.headers.get("content-type") || "application/octet-stream")
+  const contentType = (response.headers["content-type"] || "application/octet-stream")
     .toLowerCase().split(";", 1)[0].trim();
+  // Attachment requests never send Range. Only the separate playback path accepts partial content.
+  if (response.statusCode !== 200 || response.headers["content-range"] !== undefined || contentType === "multipart/byteranges") {
+    response.destroy();
+    throw new UpstreamProtocolError(INCOMPLETE_FILE_MESSAGE);
+  }
   if (contentType === "text/html" || contentType === "application/xhtml+xml") {
-    await response.body?.cancel();
+    response.destroy();
     throw new UpstreamProtocolError("Remote response is not a downloadable file");
   }
 
@@ -213,7 +207,7 @@ async function openFileResponse(
   try {
     byteLength = declaredFileLength(response);
   } catch (error: unknown) {
-    await response.body?.cancel();
+    response.destroy();
     throw error;
   }
 
@@ -231,7 +225,7 @@ export async function inspectFile(
   sessionCookie?: string | null
 ): Promise<FileMetadata> {
   const opened = await openFileResponse(rawUrl, sessionCookie);
-  await opened.response.body?.cancel();
+  opened.response.destroy();
   return {
     byteLength: opened.byteLength,
     contentType: opened.contentType,
@@ -247,7 +241,7 @@ export async function downloadFile(
   const opened = await openFileResponse(rawUrl, sessionCookie);
 
   return {
-    bytes: await readBoundedFile(opened.response),
+    bytes: await readBoundedFile(opened),
     contentType: opened.contentType,
     filename: opened.filename,
   };

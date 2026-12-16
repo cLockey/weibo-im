@@ -9,7 +9,9 @@ const captions: Record<Phase, string> = {
   missing: "无法定位原消息", failed: "聊天记录加载失败",
 };
 
-export function useQuoteLookup(locate: LocateQuote, choose: (id: string) => void) {
+export function useQuoteLookup(locate: LocateQuote, choose: (
+  id: string, source: HTMLButtonElement | undefined, signal: AbortSignal,
+) => void) {
   const active = useRef<AbortController | null>(null);
   const [feedback, setFeedback] = useState<{ reply: WeiboMessage; phase: Phase } | null>(null);
   const cancel = useCallback(() => {
@@ -19,10 +21,13 @@ export function useQuoteLookup(locate: LocateQuote, choose: (id: string) => void
   }, []);
   useLayoutEffect(() => () => active.current?.abort(), []);
 
-  const open = useCallback((reply: WeiboMessage) => {
+  const open = useCallback((reply: WeiboMessage, keyboardSource?: HTMLButtonElement) => {
     cancel();
     const request = new AbortController();
     active.current = request;
+    let keyboard = keyboardSource !== undefined && document.activeElement === keyboardSource;
+    const relinquish = () => { keyboard = false; };
+    keyboardSource?.addEventListener("blur", relinquish, { once: true, signal: request.signal });
     let phase: Phase = "local";
     let visible = false;
     const timer = window.setTimeout(() => {
@@ -36,20 +41,34 @@ export function useQuoteLookup(locate: LocateQuote, choose: (id: string) => void
       if (request.signal.aborted) return;
       if (id) {
         setFeedback(null);
-        choose(id);
+        choose(id, keyboard ? keyboardSource : undefined, request.signal);
       } else setFeedback({ reply, phase: "missing" });
     }).catch(() => {
       if (!request.signal.aborted) setFeedback({ reply, phase: "failed" });
-    }).finally(() => window.clearTimeout(timer));
+    }).finally(() => {
+      window.clearTimeout(timer);
+      keyboardSource?.removeEventListener("blur", relinquish);
+    });
   }, [cancel, choose, locate]);
   return { feedback, open, cancel };
 }
 
-export function QuoteFeedback({ phase, cancel, retry }: { phase: Phase; cancel: () => void; retry: () => void }) {
+export function QuoteFeedback({ phase, cancel, retry }: {
+  phase: Phase; cancel: () => void; retry: (keyboardSource?: HTMLButtonElement) => void;
+}) {
+  // The feedback buttons unmount immediately. Keep keyboard ownership on
+  // the persistent quote button, including while a retry is in flight.
+  function restoreQuote(event: React.MouseEvent<HTMLButtonElement>) {
+    if (event.detail !== 0) return;
+    const quote = event.currentTarget.closest("[data-message-kind]")
+      ?.querySelector<HTMLButtonElement>('[data-slot="message-quote"]');
+    quote?.focus({ preventScroll: true });
+    return quote ?? undefined;
+  }
   return <div className="flex items-center gap-2 text-xs text-muted-foreground">
     <span role="status">{captions[phase]}</span>
-    {phase === "failed" && <Button type="button" size="xs" variant="ghost" onClick={retry}>重试</Button>}
-    <Button type="button" size="xs" variant="ghost" onClick={cancel}>
+    {phase === "failed" && <Button type="button" size="xs" variant="ghost" onClick={event => retry(restoreQuote(event))}>重试</Button>}
+    <Button type="button" size="xs" variant="ghost" onClick={event => { restoreQuote(event); cancel(); }}>
       {phase === "local" || phase === "upstream" ? "取消" : "关闭"}
     </Button>
   </div>;
