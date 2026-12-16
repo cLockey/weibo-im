@@ -505,10 +505,7 @@ export class ImController {
         for (const contact of contacts) {
           const key = getContactConversationKey(contact);
           const previous = existing.get(key) ?? restored.get(key);
-          if (!previous || key === this.snapshot.selectedKey) {
-            this.pendingGroupHistory.delete(key);
-            continue;
-          }
+          if (!previous || key === this.snapshot.selectedKey) continue;
           const latest = getMessageId(contact.message);
           const changed = latest !== getMessageId(previous.message);
           const local = contact.desktopReminder;
@@ -563,7 +560,6 @@ export class ImController {
 
   selectConversation = (key: string) => {
     if (!this.snapshot.contacts.some(contact => getContactConversationKey(contact) === key)) return;
-    this.pendingGroupHistory.delete(key);
     this.cancelSelection();
     this.conversationAccess.set(key, ++this.accessSequence);
     this.publish({ selectedKey: key });
@@ -663,14 +659,29 @@ export class ImController {
       const currentContact = this.snapshot.contacts.find(row => getContactConversationKey(row) === key)!;
       const preview = getMessageId(currentContact.message);
       const newest = messages.at(-1);
+      const pending = this.pendingGroupHistory.get(key);
+      const incomingAfter = (after: string) => messages.filter(row => newerThan(getMessageId(row), after) &&
+        !row.isSelf && !row.isRecalled && row.kind !== "recalled" && !row.summaryOnly &&
+        !hidesBanner(currentContact.bannerFilter, row));
+      const arrivals = newest && preview !== "0" ? incomingAfter(preview) : [];
       let initialUnreadCount = currentContact.unread_count;
-      if (newest && newerThan(getMessageId(newest), preview) && preview !== "0") {
-        const arrivals = messages.filter(row => newerThan(getMessageId(row), preview) &&
-          !row.isSelf && !row.isRecalled && row.kind !== "recalled" && !hidesBanner(currentContact.bannerFilter, row));
-        initialUnreadCount += arrivals.length;
-        if (arrivals.length) this.retainedUnread.set(key, getMessageId(arrivals[arrivals.length - 1]));
-        this.updateContact(key, row => ({ ...row, message: newest, unread_count: initialUnreadCount,
-          hasMention: row.hasMention || arrivals.some(m => isMessageMention(m)) }));
+      initialUnreadCount += arrivals.length;
+      let counted = arrivals;
+      if (pending && newest && !newerThan(preview, getMessageId(newest)) &&
+          result.upstream.status === "ok" &&
+          (!result.hasMore || result.messages.some(row => !newerThan(getMessageId(row), pending.after)))) {
+        counted = incomingAfter(pending.after);
+        initialUnreadCount = Math.max(initialUnreadCount, pending.count + counted.length);
+        this.pendingGroupHistory.delete(key);
+      }
+      if (newest && (newerThan(getMessageId(newest), preview) || counted.length)) {
+        if (counted.length) this.retainedUnread.set(key, getMessageId(counted[counted.length - 1]));
+        this.updateContact(key, row => ({
+          ...row,
+          message: newerThan(getMessageId(newest), preview) ? newest : row.message,
+          unread_count: initialUnreadCount,
+          hasMention: row.hasMention || counted.some(m => isMessageMention(m)),
+        }));
       }
       // Keep the older cursor only when the two windows join; never page across an unseen gap.
       const keepTail = overlap && result.hasMore && cached?.nextCursor && result.nextCursor &&
@@ -868,6 +879,7 @@ export class ImController {
         expectedAccountId: this.snapshot.accountId });
       if (!current()) return;
       this.acknowledgedLatest.set(key, latestId);
+      this.pendingGroupHistory.delete(key);
       this.retainedUnread.delete(key);
       this.updateContact(key, latest => ({ ...latest,
         unread_count: Math.max(0, latest.unread_count - unreadSnapshot),
@@ -916,7 +928,7 @@ export class ImController {
         cursor = page.nextCursor;
       }
       const current = this.snapshot.contacts.find(candidate => getContactConversationKey(candidate) === key);
-      if (!current || this.pendingGroupHistory.get(key) !== pending || key === this.snapshot.selectedKey ||
+      if (!current || this.pendingGroupHistory.get(key) !== pending ||
           getMessageId(current.message) !== latest) return;
       if (current.bannerFilter?.enabled && current.bannerFilter.keys.length &&
           (fresh.some(message => message.summaryOnly) || !fresh.some(message => getMessageId(message) === latest))) return;
@@ -930,7 +942,7 @@ export class ImController {
         this.updateContact(key, row => ({ ...row, unread_count: Math.max(total, row.unread_count),
           hasMention: row.hasMention || mention }));
       }
-      if (remind) rows.forEach(message => this.notify(current, message));
+      if (remind && key !== this.snapshot.selectedKey) rows.forEach(message => this.notify(current, message));
       this.pendingGroupHistory.delete(key);
     } catch { /* Keep the baseline for the next successful contacts refresh. */ }
     finally {
@@ -953,7 +965,6 @@ export class ImController {
       throw new Error("群聊已不可用，请重新打开群通知");
     }
     writeDesktopReminder(accountId, id, rule);
-    this.pendingGroupHistory.delete(key);
     for (const pending of this.awaitingGroupNotice.keys()) {
       if (pending.startsWith(key + ":")) this.awaitingGroupNotice.delete(pending);
     }

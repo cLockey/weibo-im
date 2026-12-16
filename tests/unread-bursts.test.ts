@@ -67,3 +67,22 @@ it("uses the newest loaded message as the read boundary when the list lags behin
   await client.refreshContacts();
   expect(count()).toBe(0);
 });
+
+it("counts a burst when its chat opens before background history finishes", async () => {
+  client.start();
+  await vi.advanceTimersByTimeAsync(0);
+  const batch = history([row(100), row(101), row(102), row(103)]);
+  let finishHistory!: (page: transport.MessagesResponse) => void;
+  vi.mocked(transport.fetchMessages).mockImplementation(params => params.maxMid
+    ? new Promise(resolve => { finishHistory = resolve; })
+    : Promise.resolve(batch));
+  vi.mocked(transport.fetchContacts).mockResolvedValue(inbox(summary(103, 1)));
+  const refreshing = client.refreshContacts();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(count()).toBe(6);
+  await client.selectConversation("group:999");
+  expect(count()).toBe(8);
+  finishHistory(batch);
+  await refreshing;
+  expect(count()).toBe(8);
+});
