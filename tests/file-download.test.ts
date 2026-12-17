@@ -10,7 +10,7 @@ import {
   revealRecordedAttachment,
   runFileManager,
 } from "@/server/file-download/download-records";
-import { MAX_FILE_BYTES, safeFilename } from "@/server/file-download/service";
+import { downloadDirectory, MAX_FILE_BYTES, safeFilename } from "@/server/file-download/service";
 import { validateFileRedirectUrl, validateFileUrl } from "@/server/file-download/validator";
 import { resetStoreForTests } from "@/server/store";
 
@@ -60,6 +60,15 @@ afterEach(() => {
 });
 
 describe("file attachment download boundary", () => {
+  it("uses the desktop-known Downloads folder unless explicitly overridden", () => {
+    vi.stubEnv("WEIBO_IM_DOWNLOAD_DIR", "");
+    vi.stubEnv("WEIBO_DESKTOP_DOWNLOAD_DIR", "D:\\下载");
+    expect(downloadDirectory()).toBe("D:\\下载");
+
+    vi.stubEnv("WEIBO_IM_DOWNLOAD_DIR", "D:\\自定义附件");
+    expect(downloadDirectory()).toBe("D:\\自定义附件");
+  });
+
   it("accepts only the authenticated attachment endpoint and its public Sina CDN redirect", () => {
     expect(validateFileUrl(attachment).category).toBe("authenticated-file");
     expect(validateFileRedirectUrl("https://wx3.sinaimg.cn/large/archive.rar").category).toBe("public-file");
@@ -255,6 +264,22 @@ describe("file attachment download boundary", () => {
     );
     expect(child.unref).toHaveBeenCalledOnce();
     expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it("accepts Explorer's non-zero exit after Windows has accepted the handoff", async () => {
+    class FakeChild extends EventEmitter {
+      kill = vi.fn(() => true);
+      unref = vi.fn();
+    }
+    const child = new FakeChild();
+    const outcome = runFileManager("explorer.exe", ["/select,C:\\Downloads\\file.pdf"], {
+      platform: "win32",
+      start: () => child,
+    });
+    child.emit("spawn");
+    child.emit("exit", 1);
+
+    await expect(outcome).resolves.toBeUndefined();
   });
 
   it("invalidates a deletion that races the file-manager launch", async () => {

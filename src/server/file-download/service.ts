@@ -252,7 +252,9 @@ export async function downloadFile(
 }
 
 export function downloadDirectory(): string {
-  return process.env.WEIBO_IM_DOWNLOAD_DIR?.trim() || path.join(homedir(), "Downloads");
+  return process.env.WEIBO_IM_DOWNLOAD_DIR?.trim() ||
+    process.env.WEIBO_DESKTOP_DOWNLOAD_DIR?.trim() ||
+    path.join(homedir(), "Downloads");
 }
 
 export function backupDownloadDirectory(): string {

@@ -154,8 +154,8 @@ export function fileManagerCommand(
     return { command: "open", args: ["-R", localPath] };
   }
   if (platform === "win32") {
-    // Explorer requires /select,<path> as one argument. execFile performs Windows argument quoting,
-    // so spaces, CJK text, ampersands and parentheses remain data and never enter a command shell.
+    // Explorer requires /select,<path> as one argument. Spawn passes a fixed argument vector,
+    // so spaces, CJK text, ampersands and parentheses never enter a command shell.
     return { command: "explorer.exe", args: [`/select,${localPath}`] };
   }
   throw new WeiboApiError("当前系统不支持在文件管理器中定位", 501, "FILE_REVEAL_UNSUPPORTED");
@@ -170,6 +170,7 @@ export function runFileManager(
   args: string[],
   options: {
     handoffMs?: number;
+    platform?: NodeJS.Platform;
     start?: FileManagerStarter;
   } = {}
 ): Promise<void> {
@@ -211,7 +212,14 @@ export function runFileManager(
     child.once("spawn", () => { spawned = true; });
     child.once("error", (error) => finish(error));
     child.once("exit", (code) => {
-      finish(code === 0 ? undefined : new Error(`File manager exited with status ${code ?? "unknown"}`));
+      // Windows Explorer often exits with code 1 after handing /select to an existing Explorer
+      // process. The attachment path was validated immediately before launch, so a successful
+      // spawn is the relevant handoff signal on Windows.
+      if (code === 0 || (spawned && (options.platform ?? process.platform) === "win32")) {
+        finish();
+      } else {
+        finish(new Error(`File manager exited with status ${code ?? "unknown"}`));
+      }
     });
   });
 }
@@ -236,7 +244,10 @@ export async function revealRecordedAttachment(
 
   const invocation = fileManagerCommand(record.localPath, options.platform);
   try {
-    await (options.run ?? runFileManager)(invocation.command, invocation.args);
+    const run = options.run ?? ((command: string, args: string[]) => runFileManager(command, args, {
+      platform: options.platform,
+    }));
+    await run(invocation.command, invocation.args);
   } catch {
     // Cover the check-to-open race: if the file disappeared while Finder/Explorer was starting,
     // invalidate the record and give the UI a recoverable Download state.
