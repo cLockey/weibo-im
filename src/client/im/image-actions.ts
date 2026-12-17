@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { rasterContentType } from "@/domain/im/image-format";
 import { originalMessageImageUrl, weiboFileUrl } from "@/domain/im/message";
 import type { MessageImageSource } from "@/domain/im/message-image";
-import { MAX_IMAGE_BYTES } from "@/domain/im/upload";
+import { isSupportedImage, MAX_IMAGE_BYTES } from "@/domain/im/upload";
 import { messageImageUrl } from "./message-image";
 
 async function clipboardPng(original: Blob): Promise<Blob> {
@@ -62,14 +62,7 @@ export async function copyMessageImage(original: Blob): Promise<void> {
   await navigator.clipboard.write([new ClipboardItem({ "image/png": clipboardPng(original) })]);
 }
 
-/** Read a single inert image. Only the file ID, never the supplied URL, can leave this parser. */
-export function pastedOriginalImage(html: string): File | { fid: string } | undefined {
-  if (!html || html.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 8192) return;
-  const template = document.createElement("template");
-  template.innerHTML = html;
-  const images = template.content.querySelectorAll("img");
-  if (images.length !== 1) return;
-  const src = images[0].getAttribute("src") ?? "";
+function originalImage(src: string): File | { fid: string } | undefined {
   if (src.startsWith("https://") && src.length <= 4096 && URL.canParse(src)) {
     const url = new URL(src);
     if (url.origin !== "https://upload.api.weibo.com" && url.origin !== "https://api.weibo.com") return;
@@ -87,6 +80,80 @@ export function pastedOriginalImage(html: string): File | { fid: string } | unde
   const type = rasterContentType(bytes);
   if (type !== "image/gif" && type !== "image/webp" && type !== "image/apng") return;
   return new File([bytes], "image." + type.slice(6), { type });
+}
+
+function comparable(text: string) {
+  return text.trim().replace(/\s+/g, " ");
+}
+
+// In an inert template innerText has no layout. These boundaries stand for whitespace
+// during comparison only, so the clipboard still determines tabs and line breaks.
+const textBoundaries = [
+  "br,p,div,li,pre,figure,figcaption,blockquote,h1,h2,h3,h4,h5,h6",
+  "section,article,aside,main,nav,header,footer,address,hr,dl,dt,dd,ol,ul",
+  "table,caption,tr,th,td",
+].join(",");
+
+/** Only compare inert text. Keep the actual whitespace from the plain representation. */
+function selectedCaption(content: DocumentFragment, image: HTMLImageElement, plain: string) {
+  if (!plain.trim()) return;
+  for (const node of content.querySelectorAll<HTMLElement>("*")) {
+    const style = node.style;
+    if (node.matches("script,style,noscript,template,title,iframe,object,textarea,select,svg,math,[hidden],[aria-hidden=true]") ||
+        style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse" ||
+        style?.opacity === "0" || style?.contentVisibility === "hidden") {
+      node.remove();
+    } else if (node.matches(textBoundaries) || style?.display === "block") {
+      node.before("\n");
+      if (node.nodeName !== "BR") node.after("\n");
+    }
+  }
+  if (!content.contains(image)) return;
+  const range = content.ownerDocument.createRange();
+  range.selectNodeContents(content);
+  range.setEndBefore(image);
+  const before = range.toString();
+  range.selectNodeContents(content);
+  range.setStartAfter(image);
+  const after = range.toString();
+  if (!before.trim() && !after.trim()) return;
+  if (comparable(plain) === comparable(before + after)) return plain;
+
+  // Some browsers splice alt into text/plain. Locate it by image position, even if the
+  // same words also occur in the caption. Never remove arbitrary matching lines.
+  const alt = image.getAttribute("alt")?.trim();
+  if (!alt) return;
+  let offset = 0;
+  for (const [word] of before.matchAll(/\S+/g)) {
+    while (/\s/.test(plain.charAt(offset))) offset++;
+    if (!plain.startsWith(word, offset)) return;
+    offset += word.length;
+  }
+  const start = plain.indexOf(alt, offset);
+  if (start < 0 || comparable(plain.slice(0, start)) !== comparable(before)) return;
+  const tail = plain.slice(start + alt.length);
+  if (comparable(tail) !== comparable(after)) return;
+  // A separate figcaption starts on a new line relative to the image.
+  if (start === 0 && content.querySelector("figcaption")) return tail.replace(/^\r?\n/, "");
+  return plain.slice(0, start) + tail;
+}
+
+/** The template stays detached. Only a validated file ID can trigger a download. */
+export function pastedImage(data: DataTransfer) {
+  const { files } = data;
+  if (files.length > 1) return;
+  const html = data.getData("text/html");
+  if (!html || html.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 8192) return;
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const images = template.content.querySelectorAll("img");
+  if (images.length !== 1) return;
+  const image = images[0];
+  const original = originalImage(image.getAttribute("src") ?? "");
+  const useOriginal = original instanceof File || !files.length || files[0].type === "image/png";
+  const attachment = useOriginal && original ? original : files[0];
+  if (!attachment || (attachment instanceof File && !isSupportedImage(attachment))) return;
+  return { attachment, caption: selectedCaption(template.content, image, data.getData("text/plain")) };
 }
 
 export async function fetchPastedImage(fid: string, accountId: string, signal: AbortSignal): Promise<File> {
