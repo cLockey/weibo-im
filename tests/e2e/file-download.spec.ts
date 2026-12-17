@@ -32,6 +32,52 @@ const FILE_MESSAGES = {
 };
 
 for (const video of [false, true]) {
+  test(`desktop ${video ? "video" : "file"} offers a fresh destination after cancel and failure`, async ({ page }) => {
+    const original = FILE_MESSAGES.messages[0];
+    const message = video ? { ...original, media_type: 10, fids: ["70016"] } : original;
+    await setupDeterministicMocks(page, { messagesMap: {
+      "101": { ...FILE_MESSAGES, messages: [message] },
+    } });
+    await page.route("**/api/video?*", route => route.fulfill({ status: 204 }));
+    const actions: string[] = [];
+    const saved = {
+      file: { filename: "chosen.mp4", byteLength: 7, selected: true }, download: { status: "saved" },
+    };
+    await page.route("**/api/file*", async (route, request) => {
+      if (request.method() === "GET") {
+        return route.fulfill({ json: actions.length >= 3 ? saved : { file: video ? null : { filename: "source.txt" } } });
+      }
+      const body = request.postDataJSON();
+      actions.push(body.action);
+      if (body.action === "reveal") return route.fulfill({ json: saved });
+      expect(body.suggestedName).toBe(video ? "video.mp4" : "source.txt");
+      if (actions.length === 1) return route.fulfill({ json: { download: { status: "cancelled" } } });
+      if (actions.length === 2) return route.fulfill({ status: 409, json: { error: { code: "FILE_TARGET_CHANGED" } } });
+      return route.fulfill({ json: saved });
+    });
+    await page.goto("/");
+    if (video) await page.getByTitle("\u64ad\u653e\u89c6\u9891").click();
+    else await expect(page.locator('[data-slot="message-file"]')).toContainText("source.txt");
+    await page.evaluate(() => Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {} }) && undefined);
+    const button = video ? page.getByTitle("\u4e0b\u8f7d\u89c6\u9891") : page.locator('[data-slot="message-file-download"]');
+    await expect(button).toBeEnabled();
+    expect(actions).toEqual([]);
+    await button.click();
+    await expect.poll(() => actions.length).toBe(1);
+    await expect(button).toBeEnabled();
+    await button.click();
+    await expect(page.getByText("\u4fdd\u5b58\u4f4d\u7f6e\u6216\u6587\u4ef6\u5df2\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9")).toBeVisible();
+    await button.click();
+    if (video) await page.getByTitle("\u5728\u6587\u4ef6\u7ba1\u7406\u5668\u4e2d\u663e\u793a chosen.mp4").click();
+    else {
+      const chip = page.locator('[data-slot="message-file"]');
+      await expect(chip).toContainText("chosen.mp4");
+      await expect(chip).toContainText("\u5df2\u4fdd\u5b58 \u00b7 7 B");
+      await button.click();
+    }
+    await expect.poll(() => actions).toEqual(["saveAs", "saveAs", "saveAs", "reveal"]);
+  });
+
   test(`${video ? "video" : "file"} keeps a pending download across remounts and allows retry`, async ({ page }) => {
     const original = FILE_MESSAGES.messages[0];
     const message = video ? { ...original, media_type: 10, fids: ["70016"] } : original;

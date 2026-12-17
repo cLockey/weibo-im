@@ -4,9 +4,10 @@ import { createContext } from "react";
 
 export const DownloadScope = createContext("");
 
-type SavedFile = { filename: string; byteLength: number };
+type SavedFile = { filename: string; byteLength: number; selected?: boolean };
 type DownloadUpdate =
   | { state: "downloading" }
+  | { state: "idle" }
   | { state: "saved"; file: SavedFile }
   | { state: "failed"; error: string };
 type Listener = (update: DownloadUpdate) => void;
@@ -26,13 +27,14 @@ export function observeDownload(key: string, listener: Listener) {
   };
 }
 
-export async function startDownload(key: string, save: () => Promise<SavedFile>) {
+export async function startDownload(key: string, save: () => Promise<SavedFile | null>) {
   if (pending.has(key)) return;
   pending.add(key);
   listeners.get(key)?.forEach(notify => notify({ state: "downloading" }));
   let result: DownloadUpdate;
   try {
-    result = { state: "saved", file: await save() };
+    const file = await save();
+    result = file ? { state: "saved", file } : { state: "idle" };
   } catch (cause) {
     result = { state: "failed", error: cause instanceof Error ? cause.message : "文件下载失败，请稍后重试" };
   }

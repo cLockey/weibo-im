@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { linkSync } from "node:fs";
 import { open } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,6 +21,10 @@ import { decodeAttachment } from "@/server/file-download/raw-response";
 import { validateFileRedirectUrl, validateFileUrl } from "@/server/file-download/validator";
 import { fileIdentity } from "@/server/file-download/file-identity";
 import * as store from "@/server/store";
+import { saveDialog } from "@/server/file-download/save-dialog";
+
+vi.mock("@/server/file-download/save-dialog", () => ({ saveDialog: vi.fn() }));
+const dialog = vi.mocked(saveDialog);
 
 const { requestMock } = vi.hoisted(() => ({ requestMock: vi.fn() }));
 vi.mock("@/server/file-download/raw-response", async (importOriginal) => ({
@@ -36,6 +41,10 @@ vi.mock("@/server/file-download/raw-response", async (importOriginal) => ({
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return { ...fs, open: vi.fn(fs.open) };
+});
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, linkSync: vi.fn(fs.linkSync) };
 });
 
 const attachment = "https://upload.api.weibo.com/2/mss/msget?fid=known_file_42&source=209678993";
@@ -80,7 +89,171 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
   }
   requestMock.mockReset();
+  dialog.mockReset();
   vi.restoreAllMocks();
+});
+
+describe("desktop save as", () => {
+  function setup() {
+    vi.stubEnv("WEIBO_COOKIE", "SUB=fixture");
+    const selected = temporaryDownloadDirectory();
+    const defaults = temporaryDownloadDirectory();
+    const target = path.join(selected, "chosen (1) & \u4e00.mp4");
+    return { target, selected, defaults };
+  }
+  const save = (messageId = "9201") => saveRoute(saveRequest({ action: "saveAs", messageId }));
+
+  it("cancels before transfer and ignores paths and replacement flags supplied over HTTP", async () => {
+    const { target, defaults } = setup();
+    vi.stubEnv("WEIBO_DESKTOP_PARENT_PID", "1");
+    writeFileSync(target, "keep");
+    dialog.mockResolvedValueOnce(null).mockResolvedValueOnce(target).mockResolvedValueOnce(false);
+    const request = new NextRequest("http://localhost/api/file", {
+      method: "POST",
+      headers: { origin: "http://localhost", host: "localhost", "content-type": "application/json" },
+      body: JSON.stringify({
+        messageId: "9201", url: attachment, suggestedName: "../escape.txt", localPath: target, overwrite: true,
+      }),
+    });
+    for (const attempt of [request, saveRequest()]) {
+      expect(await (await saveRoute(attempt)).json()).toEqual({ ok: true, download: { status: "cancelled" } });
+    }
+    expect(dialog.mock.calls).toEqual([["choose", ".._escape.txt"], ["choose", "attachment"], ["replace", target]]);
+    expect(requestMock).not.toHaveBeenCalled();
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+    expect(readFileSync(target, "utf8")).toBe("keep");
+    expect(readdirSync(defaults)).toEqual([]);
+  });
+
+  it("prompts again after failure, persists the exact choice and reveals it without another dialog", async () => {
+    const { target, selected, defaults } = setup();
+    vi.stubEnv("WEIBO_IM_DB", path.join(defaults, "records.sqlite"));
+    store.resetStoreForTests();
+    const failed = path.join(selected, "first.txt");
+    writeFileSync(failed, "old");
+    dialog.mockResolvedValueOnce(failed).mockResolvedValueOnce(true).mockResolvedValueOnce(target);
+    requestMock.mockResolvedValueOnce(new Response("partial", { status: 206 }))
+      .mockResolvedValueOnce(new Response("video"));
+    expect((await save()).ok).toBe(false);
+    expect(readFileSync(failed, "utf8")).toBe("old");
+    const result = await (await save()).json();
+    expect(result.file).toMatchObject({ filename: path.basename(target), selected: true, byteLength: 5 });
+    expect(JSON.stringify(result)).not.toContain(selected);
+    expect(readFileSync(target, "utf8")).toBe("video");
+    store.resetStoreForTests();
+    for (const platform of ["darwin", "win32"] as const) {
+      const run = vi.fn().mockResolvedValue(undefined);
+      await revealRecordedAttachment({ messageId: "9201", attachmentUrl: attachment }, { run, platform });
+      const expected = fileManagerCommand(target, platform);
+      expect(run).toHaveBeenCalledWith(expected.command, expected.args);
+    }
+    expect(dialog).toHaveBeenCalledTimes(3);
+  });
+
+  it("retires an equal-length previous download and replaces a longer file", async () => {
+    const { target, selected } = setup();
+    writeFileSync(target, "old contents");
+    dialog.mockResolvedValueOnce(target).mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(target).mockResolvedValueOnce(true);
+    requestMock.mockResolvedValueOnce(new Response("aaaa")).mockResolvedValueOnce(new Response("bbbb"));
+    expect((await save()).ok).toBe(true);
+    expect(readFileSync(target, "utf8")).toBe("aaaa");
+    expect((await save("9202")).ok).toBe(true);
+    expect(readFileSync(target, "utf8")).toBe("bbbb");
+    expect(readdirSync(selected)).toEqual([path.basename(target)]);
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+    expect(store.getDownloadedFile("9202", attachment)?.localPath).toBe(target);
+  });
+
+  it.each(["write", "publish", "interloper"])("preserves the previous bytes on %s failure", async fault => {
+    const { target, selected } = setup();
+    dialog.mockResolvedValueOnce(target);
+    requestMock.mockResolvedValueOnce(new Response("previous same length"));
+    expect((await save("original")).ok).toBe(true);
+    const original = store.getDownloadedFile("original", attachment);
+    expect(original?.localPath).toBe(target);
+    dialog.mockResolvedValueOnce(target).mockResolvedValueOnce(true);
+    requestMock.mockResolvedValueOnce(new Response("replacement"));
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    if (fault === "write") {
+      vi.mocked(open).mockImplementationOnce(async (...args) => {
+        const handle = await fs.open(...args);
+        handle.writeFile = async () => {
+          await handle.write("half");
+          throw Object.assign(new Error("No space"), { code: "ENOSPC" });
+        };
+        return handle;
+      });
+    } else {
+      const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+      vi.mocked(linkSync).mockImplementationOnce((from, to) => {
+        if (fault === "publish") throw new Error("Cannot publish");
+        writeFileSync(target, "foreign", { flag: "wx" });
+        actual.linkSync(from, to);
+      });
+    }
+    const result = await save();
+    expect(result.ok).toBe(false);
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+    if (fault === "interloper") {
+      expect(await result.json()).toMatchObject({ error: { code: "FILE_RECOVERY" } });
+      const recovery = readdirSync(selected).find(name => name.startsWith("Weibo-Recovery-"))!;
+      expect(readFileSync(target, "utf8")).toBe("foreign");
+      expect(readFileSync(path.join(selected, recovery, "previous"), "utf8")).toBe("previous same length");
+    } else {
+      expect(readFileSync(target, "utf8")).toBe("previous same length");
+      expect(readdirSync(selected)).toEqual([path.basename(target)]);
+      expect(store.getDownloadedFile("original", attachment)).toEqual(original);
+      const run = vi.fn().mockResolvedValue(undefined);
+      await revealRecordedAttachment({ messageId: "original", attachmentUrl: attachment }, { run, platform: "darwin" });
+      expect(run).toHaveBeenCalledWith("open", ["-R", target]);
+      expect(store.getDatabase().prepare("select message_id from backup_download_owners").all())
+        .toEqual([{ message_id: "original" }]);
+    }
+  });
+
+  it("keeps the previous selection on cancel and uses the new choice on a repeated save", async () => {
+    const { target } = setup();
+    const second = target + ".new";
+    dialog.mockResolvedValueOnce(target).mockResolvedValueOnce(null).mockResolvedValueOnce(second);
+    requestMock.mockResolvedValueOnce(new Response("one")).mockResolvedValueOnce(new Response("two"));
+    expect((await save()).ok).toBe(true);
+    expect(await (await save()).json()).toMatchObject({ download: { status: "cancelled" } });
+    expect(store.getDownloadedFile("9201", attachment)?.localPath).toBe(target);
+    expect((await save()).ok).toBe(true);
+    expect(readFileSync(target, "utf8")).toBe("one");
+    expect(readFileSync(second, "utf8")).toBe("two");
+    expect(store.getDownloadedFile("9201", attachment)?.localPath).toBe(second);
+  });
+
+  it.each(["vacant", "existing", "commit"])("protects a replacement at a %s path", async phase => {
+    const { target, defaults } = setup();
+    dialog.mockResolvedValueOnce(target);
+    if (phase === "existing") {
+      writeFileSync(target, "old");
+      dialog.mockResolvedValueOnce(true);
+    }
+    const swap = () => {
+      if (phase !== "vacant") renameSync(target, target + ".held");
+      writeFileSync(target, "other", { flag: "wx" });
+    };
+    if (phase === "commit") {
+      const confirm = store.confirmDownload;
+      vi.spyOn(store, "confirmDownload").mockImplementationOnce((...args) => {
+        confirm(...args);
+        swap();
+      });
+    }
+    requestMock.mockImplementationOnce(async () => {
+      if (phase !== "commit") swap();
+      return new Response("video");
+    });
+    expect((await save()).ok).toBe(false);
+    expect(store.getDownloadedFile("9201", attachment)).toBeNull();
+    expect(readFileSync(target, "utf8")).toBe("other");
+    expect(readdirSync(defaults)).toEqual([]);
+    if (phase === "existing") expect(readFileSync(target + ".held", "utf8")).toBe("old");
+  });
 });
 
 describe("file attachment download boundary", () => {
