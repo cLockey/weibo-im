@@ -1,12 +1,17 @@
 "use client";
 import { useEffect, useState } from "react";
 import { usePrivacyMode } from "@/client/im/privacy";
+import { maskMessageMentions } from "@/domain/im/emoticon";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { HistoryPage } from "@/server/backup/history";
 import { OfflineFiles } from "./OfflineFiles";
 import { backupRequest } from "./api";
+
+function privateText(text: string) {
+  return maskMessageMentions(text.replace(/https?:\/\/[^\s<>"'【】「」（），。！？；、]+/giu, "[链接]"));
+}
 
 export function HistoryDialog({
   account,
@@ -126,11 +131,13 @@ export function HistoryDialog({
             </header>
             {m.quoteText && (
               <blockquote className="mt-1 border-l-2 pl-2 whitespace-pre-wrap text-muted-foreground">
-                {m.quoteText}
+                {privacy ? privateText(m.quoteText) : m.quoteText}
               </blockquote>
             )}
-            <p className="mt-1 whitespace-pre-wrap break-words">{m.text}</p>
-            {m.links.map((link, index) => (
+            <p className="mt-1 whitespace-pre-wrap break-words">{privacy ? privateText(m.text) : m.text}</p>
+            {m.links.map((link, index) => privacy ? (
+              <span key={index} className="mt-1 block text-muted-foreground">分享的链接</span>
+            ) : (
               <a
                 key={index}
                 href={link.url}

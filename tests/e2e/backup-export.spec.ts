@@ -1,6 +1,38 @@
 import { expect, test } from "@playwright/test";
 import { setupDeterministicMocks } from "./helpers/mock-network";
 
+for (const privacy of [false, true]) {
+  test(`local history shows links and mentions only outside privacy mode (privacy=${privacy})`, async ({ page }) => {
+    await setupDeterministicMocks(page);
+    const url = "https://weibo.com/n/synthetic-author";
+    await page.route("**/api/backup", route => {
+      const { action } = route.request().postDataJSON();
+      if (action === "threads") return route.fulfill({ json: [{ key: "group:101", name: "读书群" }] });
+      return route.fulfill({ json: { items: [{
+        key: "group:101", id: "101", time: 1700000000, sender: "发件人",
+        text: "@群成员 看这里 " + url, quoteText: "@群成员 引用正文", attachments: [],
+        links: [{ title: "作者的个人主页", url }],
+      }], next: null } });
+    });
+    await page.goto("/");
+    await expect(page.getByTestId("conversation-group-101")).toBeVisible();
+    if (privacy) await page.getByRole("button", { name: "开启隐私模式" }).click();
+    await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
+    await page.getByRole("button", { name: "本地历史" }).click();
+    const item = page.getByRole("dialog", { name: "本地历史" }).getByRole("article");
+    await expect(item).toContainText("引用正文");
+    await expect(item).toContainText("看这里");
+    if (privacy) {
+      await expect(item).not.toContainText(/读书群|发件人|群成员|作者的个人主页|synthetic-author/);
+      await expect(item).toContainText("@****");
+      await expect(item.getByRole("link")).toHaveCount(0);
+    } else {
+      await expect(item).toContainText("@群成员");
+      await expect(item.getByRole("link")).toHaveAttribute("href", url);
+    }
+  });
+}
+
 test("a partial backup keeps the ZIP visible and explains what to retry", async ({ page }) => {
   await setupDeterministicMocks(page);
   await page.route("**/api/backup", (route) =>
