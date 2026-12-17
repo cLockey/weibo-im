@@ -15,6 +15,7 @@ import {
   CloudOff,
   Eye,
   EyeOff,
+  MessagesSquare,
   Newspaper,
   ChevronRight,
   ShieldCheck,
@@ -48,7 +49,6 @@ import { getMessageSenderName } from "@/domain/im/message";
 import { cn, formatConversationTime } from "@/lib/utils";
 import { IMFilterType, WeiboContact } from "@/types/im";
 import type { UpstreamSummary } from "@/client/im/controller";
-import type { AccountProfileResponse } from "@/types/api";
 import { WeiboAvatar } from "./WeiboAvatar";
 import { resolveMessageKind } from "./message-presentation";
 
@@ -70,7 +70,6 @@ interface ConversationListProps {
   onTogglePrivacy: () => void;
   onToggleGlobalDnd: () => void;
   onOpenSettings: () => void;
-  currentUser: AccountProfileResponse["profile"] | null;
   contactsLoading?: boolean;
   contactsError?: string | null;
   /** `SESSION_MISSING` / `SESSION_EXPIRED` turn the error banner into a login prompt. */
@@ -312,7 +311,6 @@ export const ConversationList = React.memo(function ConversationList({
   onTogglePrivacy,
   onToggleGlobalDnd,
   onOpenSettings,
-  currentUser,
   contactsLoading = false,
   contactsError = null,
   contactsErrorCode = null,
@@ -340,15 +338,14 @@ export const ConversationList = React.memo(function ConversationList({
   );
 
   const displayedContacts = filterContacts(contacts, filter, searchQuery);
-  const displayName = currentUser?.screen_name || currentUser?.name || "我的微博";
+  const HeaderIcon = privacy ? ShieldCheck : MessagesSquare;
 
   return (
     <aside className="flex h-full w-full min-w-0 flex-col bg-secondary select-none">
       <div className="flex items-center justify-between border-b border-border p-3.5">
-        <div className="flex h-8 min-w-0 items-center gap-2.5" data-testid="account-identity">
-          {privacy ? <ShieldCheck className="size-5 shrink-0 text-primary" /> :
-            <WeiboAvatar src={currentUser?.avatar} name={displayName} size="sm" />}
-          <span className="truncate text-sm font-semibold text-foreground">{privacy ? "隐私模式" : displayName}</span>
+        <div className="flex h-8 min-w-0 items-center gap-2" data-testid="sidebar-title">
+          <HeaderIcon className="size-5 shrink-0 text-primary" aria-hidden />
+          <span className="truncate text-sm font-semibold text-foreground">{privacy ? "隐私模式" : "消息"}</span>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">

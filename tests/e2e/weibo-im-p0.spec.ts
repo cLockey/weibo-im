@@ -651,7 +651,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await expect(directMessage).not.toContainText("用户小明：私信最新消息");
   });
 
-  test("current account supplies the sidebar and outgoing message avatar", async ({ page }) => {
+  test("normal mode displays the current account only on outgoing messages, never in the sidebar header", async ({ page }) => {
     const own = {
       ...SYNTHETIC_MESSAGES_GROUP_101.messages[0],
       sender_id: SYNTHETIC_ACCOUNT_ID,
@@ -662,12 +662,17 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
       messagesMap: { "101": { ...SYNTHETIC_MESSAGES_GROUP_101, messages: [own] } },
     });
     await page.goto("/");
+    const header = page.getByTestId("sidebar-title");
+    await expect(header).toHaveText("消息");
+    await expect(page.getByTestId("account-identity")).toHaveCount(0);
     await getConversationItem(page, true, "101").click();
-    const identity = page.getByTestId("account-identity");
-    await expect(identity).toContainText("测试账号");
     const ownAvatar = getMessageItem(page, own.id).getByRole("img", { name: "测试账号" });
     await expect(ownAvatar).toBeVisible();
-    await expect(identity.getByRole("img")).toHaveAttribute("src", await ownAvatar.getAttribute("src") ?? "");
+    await expect(ownAvatar).toHaveAttribute("src", /test-self.jpg/);
+    await expect(header).toHaveText("消息");
+    await expect(header.locator("img")).toHaveCount(0);
+    await expect(page.locator('img[src*="test-self.jpg"]')).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "开启隐私模式" })).toBeVisible();
   });
 
   test("a profile for a different account never replaces the fallback", async ({ page }) => {
@@ -680,20 +685,23 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await getConversationItem(page, true, "101").click();
     await response;
     await expect(getMessageItem(page, "1001")).toBeVisible();
-    await expect(page.getByTestId("account-identity")).toContainText("我的微博");
+    await expect(page.getByTestId("sidebar-title")).toHaveText("消息");
     await expect(page.getByText("别的账号")).toHaveCount(0);
   });
 
-  test("switching and signing out clear the previous profile before the next one arrives", async ({ page }) => {
+  test("the sidebar remains anonymous while switching accounts and signing out", async ({ page }) => {
     await setupDeterministicMocks(page);
     await page.addInitScript(() => {
       Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {
         invoke: async () => ({ has_session: true, cookie_count: 2 }),
       } });
     });
+    const firstProfile = page.waitForResponse("**/api/weibo/profile");
     await page.goto("/");
-    const identity = page.getByTestId("account-identity");
-    await expect(identity).toContainText("测试账号");
+    await firstProfile;
+    const header = page.getByTestId("sidebar-title");
+    await expect(header).toHaveText("消息");
+    await expect(header.locator("img")).toHaveCount(0);
     await page.getByRole("button", { name: "通知与系统偏好设置" }).click();
 
     const accountId = "second-test-account";
@@ -711,11 +719,16 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     const lookup = page.waitForRequest("**/api/weibo/profile");
     await page.getByTestId("settings-login").click();
     await lookup;
-    await expect(identity).toContainText("我的微博");
+    await expect(header).toHaveText("消息");
+    const nextProfile = page.waitForResponse("**/api/weibo/profile");
     release();
-    await expect(identity).toContainText("新昵称");
+    await nextProfile;
+    await expect(header).toHaveText("消息");
+    await expect(header.locator("img")).toHaveCount(0);
     await page.getByTestId("settings-logout").click();
-    await expect(identity).toContainText("我的微博");
+    await expect(page.getByTestId("settings-logout")).toHaveCount(0);
+    await expect(header).toHaveText("消息");
+    await expect(page.locator("body")).not.toContainText(/测试账号|新昵称/);
   });
 
   test("UX-02: the offline banner appears only while the upstream is unreachable", async ({ page }, testInfo: TestInfo) => {

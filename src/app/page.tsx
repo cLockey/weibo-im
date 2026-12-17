@@ -258,7 +258,6 @@ export default function Home() {
             onTogglePrivacy={handleTogglePrivacy}
             onToggleGlobalDnd={handleToggleGlobalDnd}
             onOpenSettings={handleOpenSettings}
-            currentUser={currentUser}
             contactsLoading={contactsLoading}
             contactsError={contactsError}
             contactsErrorCode={contactsErrorCode}

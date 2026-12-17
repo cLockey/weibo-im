@@ -99,23 +99,24 @@ test("privacy mode masks an open chat and Agent scope, persists on reload and re
   });
   await page.route("**/api/agent/agents", route => route.fulfill({ json: { ok: true, agents: [] } }));
   await page.goto("/");
-  const account = page.getByTestId("account-identity");
+  const header = page.getByTestId("sidebar-title");
   const group = page.getByTestId("conversation-group-101");
   const dm = page.getByTestId("conversation-dm-303");
   const title = page.getByTestId("message-pane").getByRole("heading", { level: 2 });
   const selfAvatar = page.locator('img[src*="test-self.jpg"]');
   const names = /测试账号|河湾读书群|河湾分享群|用户小明|成员A/;
-  await expect(account).toContainText("测试账号");
+  await expect(header).toHaveText("消息");
+  await expect(header.locator("img")).toHaveCount(0);
   await group.click();
   await expect(title).toHaveText("河湾读书群");
   await expect(page.getByTestId("message-1001")).toContainText("成员A");
-  await expect(selfAvatar).toHaveCount(2);
+  await expect(selfAvatar).toHaveCount(1);
   await page.getByTestId("agent-panel-toggle").click();
   await expect(page.getByTestId("agent-scope")).toContainText("河湾读书群");
 
   await page.getByRole("button", { name: "开启隐私模式" }).click();
-  await expect(account).toHaveText("隐私模式");
-  await expect(account.locator("img")).toHaveCount(0);
+  await expect(header).toHaveText("隐私模式");
+  await expect(header.locator("img")).toHaveCount(0);
   await expect(selfAvatar).toHaveCount(0);
   for (const row of [group, page.getByTestId("conversation-group-202"), dm]) {
     await expect(row).toHaveText(/^\d*$/);
@@ -132,7 +133,7 @@ test("privacy mode masks an open chat and Agent scope, persists on reload and re
   await expect(page.locator("body")).not.toContainText(names);
   await page.getByTestId("agent-panel-toggle").click();
   await page.reload();
-  await expect(account).toHaveText("隐私模式");
+  await expect(header).toHaveText("隐私模式");
   await expect(page.getByTestId("empty-conversation")).toBeVisible();
   await expect(dm).toHaveText("2");
   await dm.click();
@@ -146,8 +147,9 @@ test("privacy mode masks an open chat and Agent scope, persists on reload and re
   await expect(title).toHaveText("用户小明");
   await expect(dm).toContainText("用户小明");
   await expect(group).toContainText("群A最新消息");
-  await expect(account).toContainText("测试账号");
-  await expect(selfAvatar).toBeVisible();
+  await expect(header).toHaveText("消息");
+  await expect(header.locator("img")).toHaveCount(0);
+  await expect(page.getByRole("complementary").filter({ has: header }).locator('img[src*="test-self.jpg"]')).toHaveCount(0);
 });
 
 test("privacy hides mentions and quoted names without changing the draft or losing the option to remove the mention", async ({ page }) => {
