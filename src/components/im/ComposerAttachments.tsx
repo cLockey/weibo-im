@@ -1,5 +1,5 @@
-import { useCallback } from "react";
-import { FileText, X } from "lucide-react";
+import { useCallback, useState } from "react";
+import { FileText, ImageOff, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { UploadKind } from "@/domain/im/upload";
@@ -8,6 +8,7 @@ type ReadyAttachment = { id: string; kind: UploadKind; file: File };
 export type ComposerAttachment = ReadyAttachment | { id: string; kind: "loading" };
 
 function AttachmentPreview({ attachment }: { attachment: ReadyAttachment }) {
+  const [previewFailed, setPreviewFailed] = useState(false);
   const imageRef = useCallback((image: HTMLImageElement | null) => {
     if (!image) return;
     const url = URL.createObjectURL(attachment.file);
@@ -15,12 +16,23 @@ function AttachmentPreview({ attachment }: { attachment: ReadyAttachment }) {
     return () => URL.revokeObjectURL(url);
   }, [attachment.file]);
 
-  if (attachment.kind === "image") {
-    // The thumbnail only exists in the local draft and never goes through the image optimizer.
-    // eslint-disable-next-line @next/next/no-img-element
-    return <img ref={imageRef} alt="" className="size-12 shrink-0 rounded-md bg-muted object-cover" />;
-  }
-  return <FileText className="size-8 shrink-0 text-muted-foreground" />;
+  return (
+    <>
+      {attachment.kind === "file" ? (
+        <FileText className="size-8 shrink-0 text-muted-foreground" />
+      ) : previewFailed ? (
+        <ImageOff aria-hidden="true" className="size-8 shrink-0 text-muted-foreground" />
+      ) : (
+        // Local blob URLs never go through the image optimizer.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img ref={imageRef} alt="" onError={() => setPreviewFailed(true)} className="size-12 shrink-0 rounded-md bg-muted object-cover" />
+      )}
+      <span className="min-w-0 text-sm">
+        <span className="block truncate" title={attachment.file.name}>{attachment.file.name}</span>
+        {previewFailed && <span role="status" className="block text-xs text-muted-foreground">本机无法预览</span>}
+      </span>
+    </>
+  );
 }
 
 export function ComposerAttachments({ items, disabled, onRemove }: {
@@ -37,10 +49,7 @@ export function ComposerAttachments({ items, disabled, onRemove }: {
               <Spinner aria-hidden="true" />正在读取微博原图…
             </span>
           ) : (
-            <>
-              <AttachmentPreview attachment={item} />
-              <span className="truncate text-sm" title={item.file.name}>{item.file.name}</span>
-            </>
+            <AttachmentPreview attachment={item} />
           )}
           <Button type="button" variant="ghost" size="icon-xs" disabled={disabled}
             aria-label={`移除 ${item.kind === "loading" ? "正在读取的微博原图" : item.file.name}`} title="移除" onClick={() => onRemove(item.id)}>
