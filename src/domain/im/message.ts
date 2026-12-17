@@ -239,6 +239,8 @@ export function mergeMessages(
           ...previousMessage,
           ...message,
           summaryOnly: message.summaryOnly,
+          maskedNotice: message.maskedNotice ?? (resolvedContent === previousMessage.content &&
+            resolvedText === previousMessage.text ? previousMessage.maskedNotice : undefined),
           text: resolvedText,
           content: resolvedContent,
           kind: resolvedKind,

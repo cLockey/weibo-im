@@ -131,7 +131,7 @@ test("Host allow list admits loopback names and refuses everything else (ADR-000
 });
 
 test("missing Weibo credentials yield a session error, never sample history", async () => {
-  for (const endpoint of ["contacts", "messages?id=101&isGroup=true"]) {
+  for (const endpoint of ["contacts", "messages?id=101&isGroup=true", "feed", "feed/groups", "feed?group=special", "feed/longtext?id=123"]) {
     const result = await fetch(`${origin}/api/weibo/${endpoint}`);
     assert.equal(result.status, 401);
     const body = await result.json();
@@ -184,6 +184,10 @@ test("payload ships the CLI bundle and its shim, runnable by the bundled Node (A
   });
   assert.equal(shim.status, 0, shim.stderr);
   assert.equal(shim.stdout, bundle.stdout);
+  const feed = runBundledNode([path.join(cli, "cli.cjs"), "--server", origin, "feed", "--account", "uid:101", "--group", "special", "--days", "7"]);
+  assert.equal(feed.status, 4, feed.stderr);
+  assert.match(feed.stderr, /SESSION_MISSING/);
+  assert.match(readFileSync(path.join(directory, "server/resources/agent-workspace/AGENTS.md"), "utf8"), /weibo-im feed --account/);
 });
 
 test("the distributed runtime contains no Agent provider packages or executables", () => {
@@ -270,6 +274,9 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
           newMessages: [{ ...message(`${id}2`, `会话${id}轮询新增`), time: 1700000010 }] } });
       });
       await page.goto(`${origin}/`);
+      await expect(page.getByTestId("empty-conversation")).toBeVisible();
+      assert.deepEqual(reads, []);
+      await page.getByTestId("conversation-group-101").click();
       try { await expect(page.getByTestId("message-1011")).toBeVisible(); }
       catch { throw new Error(JSON.stringify({ errors, body: await page.locator("body").innerText() })); }
       await expect.poll(() => reads.includes("101")).toBe(true);
@@ -280,6 +287,156 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
       await expect(page.getByTestId("message-2022")).toBeVisible({ timeout: 10000 });
       await expect(page.getByTestId("conversation-group-202").getByTestId("conversation-unread-badge")).toHaveCount(0);
       await page.screenshot({ path: `artifacts/desktop-${engine.toLowerCase()}.png` });
+    } finally { await browser.close(); }
+  });
+
+  test(`${engine}: packaged chat shows a quoted thread with and without names`, async () => {
+    const browser = await browserType.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1040, height: 780 } });
+      const accountId = "uid:101";
+      const now = Math.floor(Date.now() / 1000);
+      const first = { id: "101", sender: "小舟", text: "这周读书会的主题定了吗？" };
+      const second = { id: "102", sender: "山月", text: "@小舟 聊聊唐诗吧，每人挑一位喜欢的诗人。", parent: first };
+      const third = { id: "103", sender: "南风", text: "你准备讲哪一位？", parent: second };
+      const latest = { id: "104", sender: "青禾", text: "李白", parent: third };
+      const messages = [first, second, third, latest].map(({ id, sender, text, parent }, index) => ({
+        id, sender_id: Number(id) + 500, sender_screen_name: sender, text, content: text, quote: parent,
+        time: now - (4 - index) * 60, isSelf: index === 1,
+      }));
+      const base = { ok: true, accountId, upstream: { status: "ok", fetchedAt: now } };
+      await page.route("**/api/weibo/contacts*", route => route.fulfill({ json: { ...base,
+        contacts: ["河湾读书会", "周末徒步群", "小舟"].map((name, i) => ({
+          user: { id: String(101 + i), type: i === 2 ? 1 : 2, name, screen_name: name },
+          message: i === 0 ? messages.at(-1) : { id: String(200 + i), text: i === 1 ? "南门见" : "明天聊！", time: now - i * 300 },
+          unread_count: 0,
+        })),
+      } }));
+      await page.route("**/api/weibo/messages*", route => route.fulfill({ json: {
+        ...base, conversationKey: "group:101", messages, hasMore: false, nextCursor: null,
+      } }));
+      await page.route("**/api/weibo/poll*", route => route.fulfill({ json: {
+        ...base, conversationKey: "group:101", newMessages: [],
+      } }));
+      await page.goto(origin);
+      await page.getByTestId("conversation-group-101").click();
+      const row = page.getByTestId("message-104");
+      await row.getByRole("button", { name: "展开 3 条引用" }).click();
+      const quotes = row.getByTitle("定位原消息");
+      await expect(quotes).toHaveText([/南风.*哪一位/, /山月.*唐诗/, /小舟.*主题/]);
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: `artifacts/desktop-quote-names-${engine.toLowerCase()}.png` });
+      await page.getByRole("button", { name: "开启隐私模式" }).click();
+      await expect(quotes).toHaveText([third.text, "@**** 聊聊唐诗吧，每人挑一位喜欢的诗人。", first.text]);
+      await expect(page.locator("body")).not.toContainText(/小舟|山月|南风|青禾|河湾读书会/);
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: `artifacts/desktop-quote-${engine.toLowerCase()}.png` });
+      await quotes.last().click();
+      await expect(page.getByTestId("message-101").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);
+      await page.getByRole("button", { name: "返回引用处" }).click();
+      await expect(row).toBeInViewport();
+      const notices = [
+        "涉及资金问题请务必提高警惕，谨防诈骗。查看案例",
+        "小舟 邀请 远山 加入了群",
+        "恭喜南风今日获得“活跃之星”标识",
+        "你领取了青禾的群红包，红包已领完",
+        "@山月 本周的阅读清单已发布",
+      ].map((content, i) => ({
+        id: String(110 + i), time: now + i, type: i === 1 ? 320 : 321, sub_type: 101, content, text: content,
+      }));
+      await page.route("**/api/weibo/messages*", route => route.fulfill({ json: {
+        ...base, conversationKey: "group:102", messages: [messages[0], ...notices], hasMore: false, nextCursor: null,
+      } }));
+      await page.getByTestId("conversation-group-102").click();
+      const banners = page.getByRole("log").locator('[data-message-kind="system-notice"]');
+      await expect(banners).toHaveText([notices[0].text, "**** 邀请 **** 加入了群", "恭喜****今日获得“活跃之星”标识",
+        "你领取了****的群红包，红包已领完", "@**** 本周的阅读清单已发布"]);
+      await expect(page.locator("body")).not.toContainText(/小舟|山月|南风|青禾|远山|周末徒步群/);
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: `artifacts/desktop-notice-${engine.toLowerCase()}.png` });
+      await page.getByRole("button", { name: "关闭隐私模式" }).click();
+      await expect(banners).toHaveText(notices.map(notice => notice.text));
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: `artifacts/desktop-notice-names-${engine.toLowerCase()}.png` });
+    } finally { await browser.close(); }
+  });
+
+  test(`${engine}: the packaged feed opens, fits the minimum window and returns to chat`, async () => {
+    const browser = await browserType.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1080, height: 720 } });
+      const accountId = "uid:101";
+      const now = Date.now();
+      const post = (id, name, text, minutes) => ({
+        id, createdAt: now - minutes * 60_000, text, longText: false, url: "https://weibo.com/detail/" + id,
+        author: { id, name, avatar: "" }, images: [], videos: [], reposts: minutes, comments: 8, likes: 72,
+      });
+      const posts = [
+        post("31", "河湾书店", "周六的旧书交换会改在二楼靠窗的长桌。带一本读完的书来，也带走一本没读过的。", 5),
+        { ...post("32", "山间客", "这周末有晴天，正适合去走一趟。", 19),
+          repost: post("33", "城南漫步", "从南门沿河走到老桥，最后一段林荫道今天重新开放了。全程约四公里，傍晚能在桥头看到日落。", 30) },
+        post("34", "松林电台", "今晚八点的节目聊聊电影配乐。你第一次留意到一首电影插曲，是在哪个场景？", 48),
+      ];
+      await page.route("**/api/weibo/contacts*", route => route.fulfill({ json: {
+        ok: true, accountId, upstream: { status: "ok", fetchedAt: Math.floor(now / 1000) },
+        contacts: ["河湾读书会", "周末徒步群", "小舟"].map((name, i) => ({
+          user: { id: String(101 + i), type: i === 2 ? 1 : 2, name, screen_name: name },
+          message: { id: String(200 + i), time: Math.floor(now / 1000) - i * 180, sender_id: "500",
+            sender_screen_name: "小舟", text: ["这周读哪一本？", "南门见", "明天聊！"][i] },
+          unread_count: i === 0 ? 2 : 0,
+        })),
+      } }));
+      const special = { id: "special", title: "特别关注" };
+      const custom = { id: "123", title: "旅行" };
+      await page.route("**/api/agent/agents*", route => route.fulfill({ json: { ok: true, agents: [
+        { id: "codex", name: "Codex", available: true, configOptions: [] },
+      ] } }));
+      await page.route("**/api/agent/sessions", route => route.fulfill({ json: { ok: true, sessions: [] } }));
+      await page.route("**/api/weibo/feed/groups?*", route =>
+        route.fulfill({ json: { ok: true, accountId, groups: [custom] } }));
+      await page.route("**/api/weibo/feed?*", route => {
+        const id = new URL(route.request().url()).searchParams.get("group");
+        const group = [special, custom].find(item => item.id === id);
+        return route.fulfill({ json: {
+          ok: true, accountId, group, posts: id === special.id ? posts.slice(0, 2) : id === custom.id ? [posts[1]] : posts,
+          nextCursor: null,
+        } });
+      });
+      await page.goto(origin);
+      await expect(page.getByTestId("conversation-group-101")).toBeVisible();
+      await page.getByRole("button", { name: "关注动态", exact: true }).click();
+      await expect(page.getByRole("article")).toHaveCount(3);
+      await expect(page.getByRole("blockquote")).toContainText("日落");
+      await page.screenshot({ path: `artifacts/desktop-feed-${engine.toLowerCase()}.png` });
+      const specialTab = page.getByRole("button", { name: "特别关注", exact: true });
+      await specialTab.click();
+      await expect(specialTab).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByRole("article")).toHaveCount(2);
+      await page.screenshot({ path: `artifacts/desktop-special-${engine.toLowerCase()}.png` });
+      await page.setViewportSize({ width: 1340, height: 780 });
+      await page.getByTestId("feed-ask-agent").click();
+      await expect(page.getByTestId("agent-feed-scope")).toContainText("特别关注");
+      await expect(page.getByTestId("agent-select")).toContainText("Codex");
+      await page.getByRole("button", { name: "总结今天" }).click();
+      await expect(page.getByTestId("agent-composer-input")).toHaveValue(/今天/);
+      await page.screenshot({ path: `artifacts/desktop-feed-agent-${engine.toLowerCase()}.png` });
+      await page.getByTestId("agent-copy-prompt").click();
+      await expect(page.getByTestId("agent-prompt-text")).toHaveValue(/feed --account uid:101 --group special --json/);
+      await page.keyboard.press("Escape");
+      await page.getByTestId("agent-composer-input").fill("");
+      await page.setViewportSize({ width: 840, height: 560 });
+      await page.getByRole("button", { name: "我的分组" }).click();
+      await page.getByRole("menuitem", { name: custom.title }).click();
+      await expect(page.getByRole("article")).toHaveCount(1);
+      await expect(page.getByTestId("agent-feed-scope")).toContainText(custom.title);
+      assert.equal(await page.getByTestId("agent-panel").evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      const header = page.locator("header").filter({ has: specialTab });
+      assert.equal(await header.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      const scroll = page.getByTestId("feed-scroll");
+      await expect(scroll).toBeVisible();
+      assert.equal(await scroll.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      await page.getByRole("button", { name: "返回聊天" }).click();
+      await expect(page.getByTestId("empty-conversation")).toBeVisible();
     } finally { await browser.close(); }
   });
 }

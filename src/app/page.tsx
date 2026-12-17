@@ -1,9 +1,13 @@
 "use client";
 
-import React, { useState, useCallback, useRef } from "react";
+import React, { Activity, useState, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { FeedController } from "@/client/feed/controller";
+import { feedAuthors, type FeedSource } from "@/domain/agent/feed";
+import type { FeedAuthor } from "@/types/feed";
 import dynamic from "next/dynamic";
 import { IMFilterType, IMSettings, type WeiboMessage } from "@/types/im";
 import { DEFAULT_SETTINGS } from "@/client/im/notifications";
+import { PrivacyMode, readPrivacyMode, savePrivacyMode } from "@/client/im/privacy";
 import { useImController } from "@/client/im/useImController";
 import { useAccountProfile } from "@/client/im/useAccountProfile";
 import { renewWeiboSession, startWeiboLogin, weiboLogout } from "@/client/desktop/login";
@@ -20,6 +24,7 @@ import type { ConversationKey } from "@/types/api";
 
 // The first layout uses this device's saved widths and expanded state.
 const WorkspacePanels = dynamic(() => import("@/components/im/WorkspacePanels"), { ssr: false });
+const FeedPane = dynamic(() => import("@/components/feed/FeedPane"), { ssr: false });
 
 /** The IM controller carries the key as a plain string; the agent API wants the union. */
 function toConversationKey(value: string | null): ConversationKey | null {
@@ -30,6 +35,9 @@ function toConversationKey(value: string | null): ConversationKey | null {
 }
 
 export default function Home() {
+  const [privacy, setPrivacy] = useState(readPrivacyMode);
+  const [feedAccount, setFeedAccount] = useState("");
+  const [feedAuthor, setFeedAuthor] = useState<FeedAuthor | null>(null);
   const [filter, setFilter] = useState<IMFilterType>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [settings, setSettings] = useState<IMSettings>(DEFAULT_SETTINGS);
@@ -74,10 +82,12 @@ export default function Home() {
     activeState,
     upstream,
     selectConversation,
+    closeConversation,
     locateMessage,
     locateQuote,
     loadHistory,
     extendHistory,
+    acknowledgeVisibleChat,
     markCurrentConversationAsRead,
     retryActiveConversationMessages,
     retryContacts,
@@ -88,10 +98,30 @@ export default function Home() {
     saveDesktopReminder,
     bannerFilterSaved,
   } = useImController({
+    privacyMode: privacy,
     settings,
     onToast: addToast,
     renewSession: renewWeiboSession,
-  });
+  }, !feedAccount);
+
+  if (feedAccount && feedAccount !== accountId) setFeedAccount("");
+  const feedOpen = !!feedAccount && feedAccount === accountId;
+  const feed = useMemo(() => new FeedController(accountId), [accountId]);
+  useEffect(() => feed.start(), [feed]);
+  const { unread: feedUnread, loaded: feedLoaded, group, posts } = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
+  if (!feedOpen && feedAuthor) setFeedAuthor(null);
+  const feedSource = useMemo<FeedSource | undefined>(() => {
+    if (!feedOpen) return;
+    const candidates = feedAuthors(posts, feedAuthor);
+    const current = feedAuthor ? { accountId, authors: [candidates[0]] } : { accountId, group };
+    return { current, group, candidates };
+  }, [feedOpen, accountId, posts, group, feedAuthor]);
+  const handleTogglePrivacy = useCallback(() => {
+    savePrivacyMode(!privacy);
+    setPrivacy(!privacy);
+    setToasts([]);
+    setSearchQuery("");
+  }, [privacy]);
 
   const handleToggleGlobalDnd = useCallback(() => {
     const nextDndState = !settings.doNotDisturb;
@@ -156,6 +186,7 @@ export default function Home() {
     void extendHistory();
   }, [extendHistory]);
   const handleOpenAgentMessage = useCallback((key: ConversationKey, messageId: string) => {
+    setFeedAccount("");
     const request = ++messageJumpRequest.current;
     setMessageJump(null);
     void locateMessage(key, messageId).then(async outcome => {
@@ -178,27 +209,49 @@ export default function Home() {
       }
     });
   }, [accountId, addToast, locateMessage]);
+  const handleSelectRow = useCallback((key: string | null) => {
+    setFeedAccount("");
+    messageJumpRequest.current++;
+    setMessageJump(null);
+    if (key === null) closeConversation();
+    else if (key !== selectedKey) void selectConversation(key);
+  }, [closeConversation, selectedKey, selectConversation]);
   const handleMessageJump = useCallback(() => setMessageJump(null), []);
+  const toggleFeed = useCallback(() => {
+    if (!accountId) {
+      if (!loginPending) handleLogin();
+      return;
+    }
+    messageJumpRequest.current++;
+    setMessageJump(null);
+    setFeedAccount(current => current ? "" : accountId);
+  }, [accountId, handleLogin, loginPending]);
 
   return (
+    <PrivacyMode value={privacy}>
     <div className="flex h-screen w-screen overflow-hidden bg-background font-sans text-secondary-foreground selection:bg-highlight selection:text-highlight-foreground">
       <WorkspacePanels
         key={accountId}
         contacts={contacts}
-        conversationKey={agentConversationKey}
-        conversationName={selectedContact?.user.name ?? null}
+        feed={feedSource}
+        conversationKey={feedOpen ? null : agentConversationKey}
+        conversationName={feedOpen ? null : selectedContact?.user.name ?? null}
         onOpenMessage={handleOpenAgentMessage}
         conversations={
           <ConversationList
             contacts={contacts}
-            selectedKey={selectedKey}
-            onSelectKey={selectConversation}
+            feedActive={feedOpen}
+            feedUnread={feedUnread}
+            onToggleFeed={toggleFeed}
+            selectedKey={feedOpen ? null : selectedKey}
+            onSelectKey={handleSelectRow}
             onGroupSettings={openRowSettings}
             filter={filter}
             onFilterChange={setFilter}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             globalDnd={settings.doNotDisturb}
+            onTogglePrivacy={handleTogglePrivacy}
             onToggleGlobalDnd={handleToggleGlobalDnd}
             onOpenSettings={handleOpenSettings}
             currentUser={currentUser}
@@ -212,6 +265,12 @@ export default function Home() {
           />
         }
       >
+        {(feedOpen || feedLoaded) && (
+          <FeedPane key={"feed:" + accountId} controller={feed} active={feedOpen} onClose={toggleFeed}
+            author={feedAuthor ?? undefined} onAuthor={setFeedAuthor}
+            onLogin={handleLogin} loginPending={loginPending} />
+        )}
+        <Activity mode={feedOpen ? "hidden" : "visible"}>
         <MessagePane
           key={paneKey}
           onReply={replyToMessage}
@@ -241,17 +300,19 @@ export default function Home() {
           onSaveDesktopReminder={saveDesktopReminder}
           onBannerFilterSaved={bannerFilterSaved}
           onToggleMute={toggleMute}
+          onLatestVisible={acknowledgeVisibleChat}
           onMarkRead={markCurrentConversationAsRead}
           onRetryMessages={retryActiveConversationMessages}
           currentUser={currentUser}
         />
-        {accountId && selectedKey && selectedContact && (
-          <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedKey} onSend={sendMessage} />
+        </Activity>
+        {accountId && (
+          <MessageComposer ref={composer} key={accountId} accountId={accountId} conversationKey={selectedContact && !feedOpen ? selectedKey : null} onSend={sendMessage} />
         )}
       </WorkspacePanels>
 
       {rowGroup && rowSettings && <GroupSettings key={rowSettings.account + ":" + rowSettings.id}
-        accountId={rowSettings.account} id={rowSettings.id} name={rowGroup.user.name}
+        accountId={rowSettings.account} id={rowSettings.id} name={privacy ? "群聊 · ****" : rowGroup.user.name}
         fromRow={{ button: rowSettings.button, close: () => setRowSettings(null) }}
         filter={rowGroup.bannerFilter} onFilterSaved={bannerFilterSaved} onSaved={toggleMute}
         reminder={desktopReminderDraft(rowGroup)} onSaveDesktop={saveDesktopReminder} />}
@@ -276,5 +337,6 @@ export default function Home() {
         onDismiss={handleDismissToast}
       />
     </div>
+    </PrivacyMode>
   );
 }

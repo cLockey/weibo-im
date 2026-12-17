@@ -53,6 +53,10 @@ export interface MessageQuote {
   id?: string;
   sender: string;
   text: string;
+  /** The referenced message was itself a reply. */
+  parent?: MessageQuote;
+  /** Only the relationship was supplied, without a usable excerpt. */
+  placeholder?: true;
 }
 
 export interface OfflineAttachment {
@@ -69,6 +73,8 @@ export interface WeiboMessage {
   /** The contacts snapshot reached us before this message's full history record. */
   summaryOnly?: boolean;
   banner?: BannerClass;
+  /** System text with identity parameters from the upstream template hidden. */
+  maskedNotice?: string;
   quote?: MessageQuote;
   groupNotice?: GroupNotice;
   id: number | string;
@@ -145,6 +151,8 @@ export interface DesktopGroupReminder {
 
 export interface WeiboContact {
   bannerFilter?: BannerFilter;
+  /** Verified range when group history contains only filtered unread arrivals. */
+  filteredUnread?: { count: number; firstId: string };
   desktopReminder?: DesktopGroupReminder;
   groupNotificationSetting?: string;
   groupNotices?: Record<string, GroupNotice>;

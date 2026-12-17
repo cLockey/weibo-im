@@ -1,5 +1,8 @@
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { discoverLocalAgents } from "@/server/acp/local-agents";
+import { stripInjectedContext } from "@/client/agent/transcript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   answerSessionPermission,
@@ -11,6 +14,7 @@ import {
   getLiveProcess,
   getSessionDetail,
   listAgents,
+  parsePromptBody,
   promptSession,
   runSubscription,
   setSessionConfig,
@@ -162,6 +166,39 @@ describe("ACP runtime against the fake agent", () => {
     expect(changed).toMatchObject({ source: "custom", available: false, reasonCode: "AUTH_REQUIRED" });
     expect(changed.configOptions).toBeUndefined();
   });
+
+  it("sends manual model effort to Codex on the first turn, after a change and on resume", async () => {
+    harness = setupAcpHarness();
+    const { root, workspace } = harness;
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.copyFileSync("tests/fixtures/codex-app-server.mjs", path.join(workspace, "app-server"));
+    fs.writeFileSync(path.join(workspace, "package.json"), JSON.stringify({ type: "module" }));
+    execFileSync(process.execPath, ["scripts/build-acp-bridges.mjs", root], { windowsHide: true });
+    vi.mocked(discoverLocalAgents).mockReturnValue([{
+      id: "codex", name: "Codex", version: "local", command: process.execPath, args: [path.join(root, "codex.mjs")],
+      env: { CODEX_PATH: process.execPath, CODEX_HOME: root, HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root },
+    }]);
+    const model = "vendor/custom-v1";
+    const { session } = await createSession({ agentId: "codex", model, customModel: true, effort: "xhigh" });
+    expect(option(getSessionDetail(session.id).configOptions, "model").allowCustomEffort).toBe(true);
+    const ask = async () => {
+      await promptSession(session.id, { text: "offline" });
+      await waitUntil(() => getLiveProcess(session.id)?.turn === null, 5000, "turn end");
+    };
+    await ask();
+    const setEffort = (value: string) => setSessionConfig(session.id, { configId: "reasoning_effort", value });
+    await setEffort("low");
+    await ask();
+    const previous = getLiveProcess(session.id)!;
+    retireProcess(previous, "closed");
+    await waitForExit(previous);
+    await ask();
+    const turns = fs.readFileSync(path.join(workspace, "turns.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(turns).toEqual([[model, "xhigh"], [model, "low"], [model, "low"]]);
+    const listed = await setSessionConfig(session.id, { configId: "model", value: "listed" });
+    expect(option(listed, "reasoning_effort").options?.map(choice => choice.value)).toEqual(["low", "high"]);
+    await expect(setEffort("xhigh")).rejects.toMatchObject({ errorCode: "INVALID_PARAMS" });
+  }, 20000);
 
   it("only offers genuine Codex model catalog entries and follows real effort metadata", async () => {
     harness = setupAcpHarness({ fakeEnv: { FAKE_ACP_MODEL_ECHO: "1" } });
@@ -375,6 +412,47 @@ describe("ACP runtime against the fake agent", () => {
     const detached = await sink.waitFor((event) => isAgentChunk(event) && updateText(event)?.endsWith("detached") === true);
     expect(updateText(detached)).toContain('<weibo-im-context scope="none" />');
     expect(getAgentSession(session.id)).toMatchObject({ conversationKey: null, promptCount: 5 });
+  });
+
+  it("records the latest feed scope and only replays it for its account", async () => {
+    harness = setupAcpHarness();
+    process.env.WEIBO_COOKIE = "fake-test-only";
+    process.env.WEIBO_ACCOUNT_ID = "9001";
+    const accountId = "uid:9001";
+    const { session } = await createSession({ agentId: "custom-claude", feed: { accountId } });
+    const stale = promptSession(session.id, { text: "wrong account", feed: { accountId } });
+    process.env.WEIBO_ACCOUNT_ID = "9002";
+    await expect(stale).rejects.toMatchObject({ errorCode: "ACCOUNT_MISMATCH" });
+    expect(getAgentSession(session.id)?.promptCount).toBe(0);
+    process.env.WEIBO_ACCOUNT_ID = "9001";
+
+    const sink = createMemorySink();
+    await runSubscription(session.id, sink.sink);
+    for (const [selectors, flags] of [
+      [{}, [""]],
+      [{ groupId: "special" }, [" --group special"]],
+      [{ groupId: "345" }, [" --group 345"]],
+      [{ authorIds: ["41", "42", "41"] }, [" --uid 41", " --uid 42"]],
+    ] as const) {
+      const text = "帮我总结一下\n\n请附上原文";
+      const input = parsePromptBody({ text, feed: { accountId, ...selectors } });
+      const { turnId } = await promptSession(session.id, input);
+      const event = await sink.waitFor(event => event.type === "update" && event.turnId === turnId && isAgentChunk(event));
+      const sent = updateText(event)!.slice("echo: ".length);
+      expect(sent).toContain('<weibo-im-context scope="feed" />');
+      expect(sent.split("\n").filter(line => line.startsWith("weibo-im feed "))).toEqual(
+        flags.map(flag => `weibo-im feed --account uid:9001${flag} --json`)
+      );
+      expect(sent).not.toMatch(/dm:123|weibo-im messages|fake-test-only/);
+      expect(stripInjectedContext(sent)).toBe(text);
+      expect(getAgentSession(session.id)).toMatchObject({ conversationKey: null, title: "帮我总结一下", feed: input.feed });
+      await sink.waitFor(event => event.type === "turn_end" && event.turnId === turnId);
+    }
+    process.env.WEIBO_ACCOUNT_ID = "9002";
+    const denied = createMemorySink();
+    await runSubscription(session.id, denied.sink);
+    expect(denied.sink.closed).toBe(true);
+    expect(denied.events).toEqual([expect.objectContaining({ type: "session_error", code: "SESSION_NOT_FOUND" })]);
   });
 
   it("answers permission requests raised after a cancel with cancelled", async () => {

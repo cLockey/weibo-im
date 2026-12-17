@@ -1,6 +1,9 @@
 import { InvalidParamsError } from "@/server/weibo/errors";
+import { isCustomModelId } from "@/domain/agent/model";
+import { referenceId } from "@/server/weibo/normalize";
 import { parseConversationKeyParam } from "@/server/weibo/validation";
 import type {
+  AgentFeedScope,
   CreateAgentSessionRequest,
   PromptRequest,
   ResolveAgentPermissionRequest,
@@ -64,12 +67,47 @@ export function parseCreateSessionBody(body: Record<string, unknown>): CreateAge
     throw new InvalidParamsError("agentId is not a valid Agent identifier");
   }
   const conversationKey = parseConversationKeyParam(body.conversationKey ?? null);
+  if (body.feed !== undefined && (body.conversationKey !== undefined || body.conversationKeys !== undefined)) {
+    throw new InvalidParamsError("A feed session cannot include chat references");
+  }
+  const model = optionalShortString(body.model, "model");
+  if (body.customModel !== undefined && typeof body.customModel !== "boolean") {
+    throw new InvalidParamsError("customModel must be a boolean");
+  }
+  if (body.customModel && (body.agentId !== "codex" || !model || !isCustomModelId(model))) {
+    throw new InvalidParamsError("请填写有效的 Codex 模型 ID。");
+  }
   return {
     agentId: body.agentId,
-    model: optionalShortString(body.model, "model"),
+    ...(body.feed !== undefined ? { feed: parseFeedScope(body.feed) } : {}),
+    model,
+    ...(body.customModel ? { customModel: true } : {}),
     effort: optionalShortString(body.effort, "effort"),
     conversationKey: conversationKey ?? undefined,
   };
+}
+
+function parseFeedScope(value: unknown): AgentFeedScope {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      Object.keys(value).some(key => !["accountId", "groupId", "authorIds"].includes(key))) {
+    throw new InvalidParamsError("Expected a feed scope with identifiers only");
+  }
+  const { accountId, groupId, authorIds } = value as Record<string, unknown>;
+  if (typeof accountId !== "string" || !/^uid:\d{1,20}$/.test(accountId)) {
+    throw new InvalidParamsError("Invalid feed account");
+  }
+  if (groupId !== undefined) {
+    if (authorIds !== undefined || typeof groupId !== "string" || (groupId !== "special" && !referenceId(groupId))) {
+      throw new InvalidParamsError("Expected one feed group without author IDs");
+    }
+    return { accountId, groupId };
+  }
+  if (authorIds === undefined) return { accountId };
+  if (!Array.isArray(authorIds) || authorIds.length < 1 || authorIds.length > 5 ||
+      !authorIds.every(id => typeof id === "string" && referenceId(id))) {
+    throw new InvalidParamsError("Expected one to five numeric author IDs");
+  }
+  return { accountId, authorIds: [...new Set(authorIds)] };
 }
 
 export function parsePromptBody(body: Record<string, unknown>): PromptRequest {
@@ -78,6 +116,12 @@ export function parsePromptBody(body: Record<string, unknown>): PromptRequest {
   }
   if (body.text.length > MAX_PROMPT_LENGTH) {
     throw new InvalidParamsError(`text must be at most ${MAX_PROMPT_LENGTH} characters`);
+  }
+  if (body.feed !== undefined) {
+    if (Object.keys(body).some(key => key !== "text" && key !== "feed")) {
+      throw new InvalidParamsError("A feed question accepts only text and feed scope");
+    }
+    return { text: body.text, feed: parseFeedScope(body.feed) };
   }
   if (body.conversationKeys !== undefined) {
     if (!Array.isArray(body.conversationKeys)) throw new InvalidParamsError("conversationKeys must be an array");

@@ -1,9 +1,11 @@
 "use client";
 
+import { usePrivacyMode } from "@/client/im/privacy";
 import { useEffect, useImperativeHandle, useRef, useState, type Ref, type DragEvent, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 import { ImagePlus, Paperclip, Send, X } from "lucide-react";
 import { quoteMessage } from "@/domain/im/message-quote";
+import { maskMessageMentions } from "@/domain/im/emoticon";
 import type { WeiboMessage, MessageQuote } from "@/types/im";
 import type { SendMessageRequest } from "@/client/im/transport";
 import { fetchPastedImage } from "@/client/im/image-actions";
@@ -27,7 +29,7 @@ interface Draft {
 interface MessageComposerProps {
   ref?: Ref<ComposerActions>;
   accountId: string;
-  conversationKey: string;
+  conversationKey: string | null;
   onSend: (message: SendMessageRequest) => Promise<void>;
 }
 
@@ -45,7 +47,10 @@ function readEnterMode(): "send" | "newline" {
 }
 
 /** The host keys this component by account. Drafts stay in memory across conversation changes. */
-export function MessageComposer({ ref, accountId, conversationKey, onSend }: MessageComposerProps) {
+export function MessageComposer({ ref, accountId, conversationKey: selected, onSend }: MessageComposerProps) {
+  // Keep all per-account drafts mounted when the reader closes the active conversation.
+  const privacy = usePrivacyMode();
+  const conversationKey = selected ?? "";
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [enterMode, setEnterMode] = useState(readEnterMode);
   const editor = useRef<ComposerEditorHandle>(null);
@@ -70,7 +75,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
 
   useImperativeHandle(ref, () => ({
     reply(message) {
-      if (pending.current.has(conversationKey)) return;
+      if (!conversationKey || pending.current.has(conversationKey)) return;
       const quote = quoteMessage(message);
       const mention = conversationKey.startsWith("group:") && !message.isSelf && quote.sender ? `@${quote.sender} ` : "";
       flushSync(() => edit(previous => ({ ...previous, quote, mention, text: mention + withoutMention(previous), error: undefined })));
@@ -150,6 +155,9 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
     event.currentTarget.dataset.dragging = String(!draft.sending);
   }
 
+  if (!selected) return null;
+  const quoteText = draft.quote && (privacy ? maskMessageMentions(draft.quote.text) : draft.quote.text);
+  const maskedMention = privacy && draft.mention && draft.text.startsWith(draft.mention) ? draft.mention : "";
   const shortcut = enterMode === "send" ? "Enter 发送，Shift+Enter 换行" : "Enter 换行，⌘/Ctrl+Enter 发送";
   return (
     <form key={conversationKey} onSubmit={submit} aria-label="撰写消息"
@@ -168,14 +176,22 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
     >
       <div className="rounded-xl border border-input bg-background focus-within:border-ring/65 [[data-dragging=true]_&]:border-primary [[data-dragging=true]_&]:bg-accent">
         {draft.quote && <div className="mx-2 mt-2 flex items-center gap-2 rounded-md border-l-2 border-primary/60 bg-muted px-2 py-1 text-xs">
-          <span className="min-w-0 flex-1 truncate" title={draft.quote.text}>回复 {draft.quote.sender} · {draft.quote.text}</span>
+          <span className="min-w-0 flex-1 truncate" title={quoteText}>
+            {!privacy && draft.quote.sender ? "回复 " + draft.quote.sender : "引用回复"} · {quoteText}
+          </span>
+          {maskedMention && (
+            <Button type="button" variant="outline" size="xs" aria-label="取消提及被引用的成员" disabled={draft.sending}
+              onClick={() => edit(previous => ({ ...previous, text: withoutMention(previous), mention: undefined }))}>
+              @被引用的成员 <X />
+            </Button>
+          )}
           <Button type="button" variant="ghost" size="icon-xs" aria-label="取消引用" disabled={draft.sending}
             onClick={() => { edit(previous => ({ ...previous, quote: undefined, mention: undefined, text: withoutMention(previous) })); editor.current?.focus(); }}><X /></Button>
         </div>}
         {draft.attachments.length > 0 && <ComposerAttachments items={draft.attachments} disabled={draft.sending}
           onRemove={id => edit(previous => ({ ...previous, attachments: previous.attachments.filter(item => item.id !== id), error: undefined }))} />}
-        <ComposerEditor ref={editor} value={draft.text} readOnly={draft.sending} shortcut={shortcut}
-          enterMode={enterMode} onChange={text => edit(previous => ({ ...previous, text, error: undefined }))} onFiles={attach}
+        <ComposerEditor ref={editor} value={draft.text.slice(maskedMention.length)} readOnly={draft.sending} shortcut={shortcut}
+          enterMode={enterMode} onChange={text => edit(previous => ({ ...previous, text: maskedMention + text, error: undefined }))} onFiles={attach}
           onWeiboImage={pasteWeiboImage} />
         <div className="flex items-center gap-1 px-1.5 pb-1.5 text-muted-foreground">
           <ComposerEmotions disabled={draft.sending} onSelect={token => editor.current?.insertEmotion(token)} />

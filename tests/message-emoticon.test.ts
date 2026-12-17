@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMessageTextRuns } from "@/domain/im/emoticon";
+import { maskMessageMentions, parseMessageTextRuns } from "@/domain/im/emoticon";
 import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
 
 describe("Weibo message emoticons", () => {
@@ -74,6 +74,11 @@ describe("Weibo message emoticons", () => {
       { kind: "emoticon", marker: "[太开心]", url: expect.stringMatching(/^https:\/\//) },
       { kind: "text", text: "[example-missing-token]" },
     ]);
+  });
+
+  it("masks bracketed mentions in previews while preserving emoticons and punctuation", () => {
+    const text = "[@小舟] @青禾这次选谁？[太开心] 联系 mail@example.org";
+    expect(maskMessageMentions(text, ["小舟", "青禾"])).toBe("[@****] @****这次选谁？[太开心] 联系 mail@example.org");
   });
 
   it("uses the longest known speaker before unspaced prose and retains an unknown full handle", () => {

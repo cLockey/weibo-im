@@ -33,6 +33,48 @@ function parameters(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+/** Historical records can contain just a template, or both its rendered text
+ * and the parameters. Keep the original wording and never send the link or
+ * profile metadata from those parameters to the renderer. */
+export function noticeBody(raw: RawWeiboMsg, body: string) {
+  const template = raw.template ?? raw.content_template;
+  if (typeof template !== "string" || !template.trim()) return;
+  const data = parameters(raw.data ?? raw.content_data);
+  const privateValues = new Set<string>();
+  let missingActor = false;
+  const render = (privacy: boolean) => template.replace(/\{\{(\w+)\.DATA\}\}/g, (_, field: string) => {
+    const actor = !/^(?:cases|link|title|level|rank)$/.test(field);
+    const parameter = data?.[field];
+    const value = parameter && typeof parameter === "object" && "value" in parameter ? parameter.value : parameter;
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) {
+      missingActor ||= actor;
+      return "****";
+    }
+    const text = String(value);
+    // Only known non-identity parameters are safe to display as-is. For
+    // example, joiners and inviters need not have spoken in this group yet.
+    if (actor) {
+      privateValues.add(text);
+      if (privacy) return "****";
+    }
+    return text;
+  });
+  const rendered = render(false);
+  const supplied = body.trim();
+  const text = !supplied || supplied === template || supplied === "系统通知" ? rendered : body;
+  if (text === rendered && privateValues.size) return { text, masked: render(true) };
+  // A text variant may omit or rename one of several people. In that case
+  // keep the event from the template rather than showing a partly masked list.
+  if (templates.has(template) && (missingActor || [...privateValues].some(name => !text.includes(name)))) {
+    return { text, masked: render(true) };
+  }
+  let masked = text;
+  for (const name of [...privateValues].sort((a, b) => b.length - a.length)) {
+    masked = masked.replaceAll(name, "****");
+  }
+  return { text, masked: masked !== text ? masked : undefined };
+}
+
 // Sort object keys and represent array elements by their distinct shapes. A nickname, URL,
 // amount or number of repeated elements must never become part of a persisted rule identity.
 function shape(value: unknown): string {

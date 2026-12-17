@@ -22,6 +22,7 @@ test("ISO-04 verified: an actual in-flight A poll is aborted when switching to B
       newMessages: [{ id: "1004", content: "迟到的A轮询", time: 1700000999 }] } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await expect(page.getByTestId("message-1001")).toBeVisible();
   await started.promise;
   const aborted = page.waitForEvent("requestfailed", request => request.url().includes("/poll?") && request.url().includes("activeId=101"));
@@ -82,6 +83,7 @@ test("READ-05 verified: old acknowledgement leaves a new arrival unread until se
     await route.fulfill({ json: { ok: true, accountId: "test-account", conversationKey: "group:101" } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await expect.poll(() => attempts).toBe(1);
   const badge = page.getByTestId("conversation-group-101").getByTestId("conversation-unread-badge");
   await expect(badge).toHaveText("3");
@@ -102,6 +104,7 @@ test("READ-03 verified: hidden document does not mark read, visibility restorati
   });
   const recorder = await setupDeterministicMocks(page);
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await expect(page.getByTestId("message-1001")).toBeVisible();
   const badge = page.getByTestId("conversation-group-101").getByTestId("conversation-unread-badge");
   await expect(badge).toHaveText("3");
@@ -125,6 +128,7 @@ test("DATA-01 verified: same-second distinct messages from real polling are dedu
     } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await expect(page.getByTestId("message-1004")).toBeVisible({ timeout: 10000 });
   await expect(page.getByTestId("message-1005")).toBeVisible();
   await expect.poll(() => polls, { timeout: 10000 }).toBeGreaterThanOrEqual(2);

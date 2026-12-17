@@ -68,7 +68,7 @@ export async function fetchUpstreamJson(
       redirect: "manual",
       headers: {
         Cookie: cookie,
-        Referer: "https://api.weibo.com/chat",
+        Referer: targetUrl.startsWith("https://weibo.com/ajax/") ? "https://weibo.com/" : "https://api.weibo.com/chat",
         ...(form && { Origin: "https://api.weibo.com" }),
         "User-Agent": DEFAULT_USER_AGENT,
       },

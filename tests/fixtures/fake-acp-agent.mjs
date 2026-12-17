@@ -132,7 +132,8 @@ function trackSession(id, cwd, config, history, title = null) {
 }
 
 function defaultConfig() {
-  return { mode: MODE_IDS[0] ?? "default", model: MODEL_ECHO ? "missing-model" : "fast-1", effort: "medium", verbose: false };
+  const override = process.env.FAKE_CODEX_OVERRIDE && JSON.parse(process.env.CODEX_CONFIG ?? "{}").model;
+  return { mode: MODE_IDS[0] ?? "default", model: override || (MODEL_ECHO ? "missing-model" : "fast-1"), effort: "medium", verbose: false };
 }
 
 // --- session shape ---------------------------------------------------------------------------
@@ -146,7 +147,7 @@ function effortChoices(model) {
 }
 
 function buildConfigOptions(session) {
-  const missingDefault = session.config.model === "missing-model";
+  const missingDefault = !MODEL_CHOICES.includes(session.config.model);
   const verbose = booleanOptionsSupported()
     ? {
         id: "verbose",
@@ -183,7 +184,7 @@ function buildConfigOptions(session) {
       type: "select",
       currentValue: session.config.model,
       options: missingDefault ? [
-        { value: "missing-model", name: "missing-model", description: null },
+        { value: session.config.model, name: session.config.model, description: null },
         ...MODEL_CHOICES.map((value) => ({ value, name: value, description: "Available model" })),
       ] : [
         {
@@ -502,6 +503,9 @@ async function handleRequest(id, method, params) {
       return;
     }
     case "session/new": {
+      if (process.env.FAKE_CODEX_OVERRIDE) {
+        notify("_auth/status_update", { authStatus: { kind: "gateway", detail: "test-provider", account: { email: "hidden@example.org" } } });
+      }
       if (AUTH_REQUIRED) {
         fail(id, -32000, "Authentication required");
         return;

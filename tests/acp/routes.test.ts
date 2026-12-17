@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { codexProvider } from "@/server/acp/config";
 import { discoverLocalAgents } from "@/server/acp/local-agents";
 import path from "node:path";
 import { NextRequest } from "next/server";
@@ -36,6 +37,13 @@ async function createSessionViaRoute(body: unknown = { agentId: "custom-claude" 
 }
 
 describe("/api/agent route contracts", () => {
+  it("recognizes public Codex cloud providers without forwarding arbitrary account labels", () => {
+    const provider = (label: string) => codexProvider({ authStatus: { kind: "external", label } });
+    expect(provider("Google Cloud")).toBe("Google Cloud");
+    expect(provider("AWS Bedrock")).toBe("AWS Bedrock");
+    expect(provider("example@example.org")).toBeUndefined();
+  });
+
   let harness: AcpHarness | null = null;
 
   afterEach(async () => {
@@ -86,6 +94,33 @@ describe("/api/agent route contracts", () => {
     });
     const unavailable = await getModelOptions(new Request(`${BASE}/api/agent/agents/custom-codex/options?model=missing`), context("custom-codex"));
     expect(await unavailable.json()).toMatchObject({ ok: false, error: { code: "MODEL_UNAVAILABLE" } });
+  });
+
+  it("reads the detected catalog before any prompt and verifies explicit Codex overrides", async () => {
+    harness = setupAcpHarness();
+    const adapter = {
+      id: "codex" as const, name: "Detected Codex", version: "local", command: process.execPath,
+      args: [path.resolve("tests/fixtures/fake-acp-agent.mjs")], env: { FAKE_CODEX_OVERRIDE: "1" },
+    };
+    vi.mocked(discoverLocalAgents).mockReturnValue([adapter]);
+    const catalog = await getModelOptions(new Request(`${BASE}/api/agent/agents/codex/options`), context("codex"));
+    const result = await catalog.json();
+    expect(result.configOptions).toContainEqual(expect.objectContaining({
+      id: "model", currentValue: "fast-1", provider: "test-provider", allowCustom: true,
+    }));
+    expect(JSON.stringify(result)).not.toContain("hidden@example.org");
+    expect(await (await getSessions()).json()).toMatchObject({ sessions: [] });
+    const input = { agentId: "codex", model: "vendor/special.v1", customModel: true };
+    const created = await createSessionViaRoute(input);
+    expect(created.session).toMatchObject(input);
+    const id = created.session.id;
+    expect((await postPrompt(jsonRequest(`/api/agent/sessions/${id}/prompt`, "POST", { text: "test" }), context(id))).ok).toBe(true);
+    vi.mocked(discoverLocalAgents).mockReturnValue([{ ...adapter, env: {} }]);
+    const changed = await postSession(jsonRequest("/api/agent/sessions", "POST", input));
+    expect(await changed.json()).toMatchObject({ ok: false, error: { code: "MODEL_UNAVAILABLE" } });
+    for (const model of ["", "wrong name", "https://example.org", "sk-invalid", "x[high]"]) {
+      expect((await postSession(jsonRequest("/api/agent/sessions", "POST", { ...input, model }))).status).toBe(400);
+    }
   });
 
   it("validates session creation input", async () => {
@@ -178,6 +213,56 @@ describe("/api/agent route contracts", () => {
     expect(gone.status).toBe(404);
     const removedAgain = await deleteSession(new NextRequest(`${BASE}/api/agent/sessions/${created.session.id}`, { method: "DELETE" }), context(created.session.id));
     expect(removedAgain.status).toBe(404);
+  });
+
+  it("rejects ambiguous feed questions, non-identifiers, and stale accounts before starting a turn", async () => {
+    harness = setupAcpHarness();
+    const scope = { accountId: "uid:9001" };
+    const create = (feed: unknown, extra = {}) => postSession(
+      jsonRequest("/api/agent/sessions", "POST", { agentId: "custom-claude", feed, ...extra })
+    );
+    expect((await create(scope)).status).toBe(401);
+    process.env.WEIBO_COOKIE = "fake-test-only";
+    process.env.WEIBO_ACCOUNT_ID = "9002";
+    expect((await create(scope)).status).toBe(409);
+    process.env.WEIBO_ACCOUNT_ID = "9001";
+    expect((await create(scope, { conversationKey: "group:123" })).status).toBe(400);
+    const { session } = await createSessionViaRoute({ agentId: "custom-claude", feed: scope });
+    const submit = (feed: unknown, extra = {}) => postPrompt(
+      jsonRequest(`/api/agent/sessions/${session.id}/prompt`, "POST", { text: "今天发了什么？", feed, ...extra }),
+      context(session.id)
+    );
+    for (const feed of [
+      null, {}, [], { accountId: "9001" }, { accountId: "uid:123 --group special" },
+      { ...scope, posts: [] }, { ...scope, groupId: 5 }, { ...scope, groupId: "0" },
+      { ...scope, groupId: "special", authorIds: ["10"] }, { ...scope, authorIds: [] },
+      { ...scope, authorIds: ["1", "2", "3", "4", "5", "6"] }, { ...scope, authorIds: [5] },
+      { ...scope, authorIds: ["5 --uid 42"] },
+    ]) {
+      expect((await create(feed)).status).toBe(400);
+      expect((await submit(feed)).status).toBe(400);
+    }
+    expect((await submit(scope, { conversationKey: "group:123" })).status).toBe(400);
+    expect((await submit(scope, { conversationKeys: ["dm:234"] })).status).toBe(400);
+    expect((await submit(undefined)).status).toBe(400);
+    expect((await submit(undefined, { conversationKeys: ["dm:234"] })).status).toBe(400);
+    expect((await submit({ accountId: "uid:9002" })).status).toBe(400);
+    const chat = await createSessionViaRoute();
+    expect((await postPrompt(jsonRequest(`/api/agent/sessions/${chat.session.id}/prompt`, "POST",
+      { text: "切换范围", feed: scope }), context(chat.session.id))).status).toBe(400);
+    process.env.WEIBO_ACCOUNT_ID = "9002";
+    expect((await submit(scope)).status).toBe(409);
+    const detail = new NextRequest(`${BASE}/api/agent/sessions/${session.id}`);
+    expect((await getSession(detail, context(session.id))).status).toBe(409);
+    expect(await (await getSessions()).json()).toEqual({ ok: true, sessions: [chat.session] });
+    delete process.env.WEIBO_COOKIE;
+    expect((await submit(scope)).status).toBe(401);
+    expect(await (await getSessions()).json()).toEqual({ ok: true, sessions: [chat.session] });
+    process.env.WEIBO_COOKIE = "fake-test-only";
+    process.env.WEIBO_ACCOUNT_ID = "9001";
+    expect((await submit(scope)).status).toBe(200);
+    expect(await (await getSession(detail, context(session.id))).json())
+      .toMatchObject({ session: { feed: scope, promptCount: 1, conversationKey: null } });
   });
 
   it("streams prompt turns over SSE with the first event inside one second", async () => {

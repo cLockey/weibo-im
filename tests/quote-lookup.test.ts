@@ -120,7 +120,10 @@ describe("group excerpt recovery", () => {
       upstream([parent, history], detail);
       const result = await lookup();
       expect(result.inferredSourceId).toBe(parent.id);
-      expect(result.messages[0].quote).toEqual({ sender: "", text: words });
+      const earlierQuote = historyText === words ? undefined : {
+        sender: "", text: middle, ...(historyText === whole ? { parent: { sender: "", text: "North" } } : {}),
+      };
+      expect(result.messages[0].quote).toEqual({ sender: "", text: words, parent: earlierQuote });
       expect(storedMessage(session.accountId, key, history.id)?.quoteSourceId).toBeNull();
     });
 
@@ -133,6 +136,15 @@ describe("group excerpt recovery", () => {
     it("counts two parents with the same surviving chain as ambiguous", async () => {
       const reply = row(90, quote(partial, answer), "Kai");
       upstream([row(71, bare(bare("South", middle), words)), parent, reply], reply);
+      expect(await lookup()).not.toHaveProperty("inferredSourceId");
+    });
+
+    it("still counts a competing parent that has more ancestors than the preview limit", async () => {
+      let older = "North";
+      for (let i = 0; i < 20; i++) older = bare(older, "older " + i);
+      const long = row(71, bare(bare(older, middle), words));
+      const reply = row(90, quote(partial, answer), "Kai");
+      upstream([long, parent, reply], reply);
       expect(await lookup()).not.toHaveProperty("inferredSourceId");
     });
 
@@ -171,7 +183,10 @@ describe("group excerpt recovery", () => {
     const result = await lookup();
     expect(result).toMatchObject({ inferredSourceId: original.id });
     expect(result.messages.map(m => m.id)).toEqual([reply.id, original.id]);
-    expect(result.messages[0].quote).toEqual({ sender: "Alex", text });
+    expect(result.messages[0].quote).toEqual({
+      sender: "Alex", text,
+      parent: { sender: "Kai", text: "Second question", parent: { sender: "Lee", text: "First question" } },
+    });
     expect(storedMessage(session.accountId, key, response.id)?.quoteSourceId).toBeNull();
   });
 

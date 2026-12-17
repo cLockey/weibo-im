@@ -14,7 +14,7 @@ import {
   readLegacyCodexChunk,
   type CodexDiagnostic,
 } from "./codex-diagnostics";
-import { flattenConfigOptions, withCurrentMode } from "./config";
+import { codexProvider, findConfigOption, flattenConfigOptions, selectOffersValue, withCurrentMode } from "./config";
 import { buildChildEnvironment } from "./env";
 import { BoundedEventLog } from "./event-log";
 import {
@@ -89,6 +89,7 @@ export interface ManagedProcess {
   acpSessionId: string | null;
   modes: acp.SessionModeState | null;
   configOptions: AcpConfigOption[];
+  provider?: string;
   /** Bounded replay log backed by a circular buffer, limited by both event count and bytes. */
   eventLog: BoundedEventLog;
   /** Snapshot compatibility for diagnostics; hot-path subscription reads use `eventLog` directly. */
@@ -188,6 +189,12 @@ export function spawnAgentProcess(options: SpawnOptions): ManagedProcess {
   const connection = client()
     .onRequest(CLIENT_METHODS.session_request_permission, ({ params }) => handlePermissionRequest(managed, params))
     .onNotification(CLIENT_METHODS.session_update, ({ params }) => recordSessionUpdate(managed, params))
+    .onNotification("_auth/status_update", codexProvider, ({ params }) => {
+      if (managed.adapter.id !== "codex") return;
+      managed.provider = params;
+      const model = findConfigOption(managed.configOptions, "model");
+      if (model) model.provider = params;
+    })
     .connect(stream);
   const managed: ManagedProcess = {
     key: options.key,
@@ -375,6 +382,21 @@ function resolvePendingPermissions(managed: ManagedProcess): void {
   }
 }
 
+function sessionOptions(managed: ManagedProcess, raw: acp.SessionConfigOption[] | null | undefined) {
+  const options = flattenConfigOptions(raw, isCodexAdapter(managed));
+  const model = findConfigOption(options, "model");
+  if (model && managed.adapter.id === "codex") {
+    model.allowCustom = true;
+    model.allowCustomEffort = Boolean(managed.adapter.extraEnv.CODEX_PATH);
+    model.provider = managed.provider;
+    const manual = managed.adapter.customModel;
+    if (manual && manual === model.currentValue && !selectOffersValue(model, manual)) {
+      model.options = [{ value: manual, name: manual, group: "自定义" }, ...(model.options ?? [])];
+    }
+  }
+  return options;
+}
+
 function recordSessionUpdate(managed: ManagedProcess, notification: acp.SessionNotification): void {
   const update = notification.update;
   const codex = isCodexAdapter(managed);
@@ -407,7 +429,7 @@ function recordSessionUpdate(managed: ManagedProcess, notification: acp.SessionN
       }
       break;
     case "config_option_update":
-      managed.configOptions = flattenConfigOptions(update.configOptions, codex);
+      managed.configOptions = sessionOptions(managed, update.configOptions);
       managed.hooks.onConfig?.(managed);
       break;
     case "current_mode_update":
@@ -525,7 +547,7 @@ export async function createAgentSession(
   );
   managed.acpSessionId = response.sessionId;
   managed.modes = response.modes ?? null;
-  managed.configOptions = flattenConfigOptions(response.configOptions, isCodexAdapter(managed));
+  managed.configOptions = sessionOptions(managed, response.configOptions);
   return response;
 }
 
@@ -545,7 +567,7 @@ export async function loadAgentSession(
     "session.load"
   );
   managed.modes = response.modes ?? null;
-  managed.configOptions = flattenConfigOptions(response.configOptions, isCodexAdapter(managed));
+  managed.configOptions = sessionOptions(managed, response.configOptions);
   return response;
 }
 
@@ -572,7 +594,7 @@ export async function setConfigOption(
     CONFIG_TIMEOUT_MS,
     "session.set_config_option"
   );
-  managed.configOptions = flattenConfigOptions(response.configOptions, isCodexAdapter(managed));
+  managed.configOptions = sessionOptions(managed, response.configOptions);
   return managed.configOptions;
 }
 

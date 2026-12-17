@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { usePrivacyMode } from "@/client/im/privacy";
 import { Button } from "@/components/ui/button";
 import { DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
 import type { ReminderMember } from "@/types/im";
@@ -11,6 +12,7 @@ type Member = ReminderMember & { avatar?: string };
 export function MemberPicker({ accountId, id, initial, apply, cancel }: {
   accountId: string; id: string; initial: ReminderMember[]; cancel: () => void; apply: (members: ReminderMember[]) => void;
 }) {
+  const privacy = usePrivacyMode();
   const [selected, change] = useState(initial);
   const [roster, setRoster] = useState<Member[]>([]);
   const [status, setStatus] = useState("正在读取群成员…");
@@ -40,6 +42,17 @@ export function MemberPicker({ accountId, id, initial, apply, cancel }: {
     return () => request.abort();
   }, [accountId, id, retry]);
 
+  // Keep the same labels in the selection and the filtered roster, including unavailable members.
+  const aliases = useMemo(() => {
+    const labels = new Map<string, string>();
+    if (privacy) {
+      for (const member of [...initial, ...roster]) {
+        if (!labels.has(member.id)) labels.set(member.id, `成员 ${labels.size + 1}`);
+      }
+    }
+    return labels;
+  }, [initial, privacy, roster]);
+  const displayName = (m: Member) => privacy ? aliases.get(m.id) ?? "成员" : m.name;
   const query = search.trim().toLowerCase();
   const visible = roster.filter(m => m.name.toLowerCase().includes(query));
   const remove = (id: string) => change(selected.filter(m => m.id !== id));
@@ -48,16 +61,16 @@ export function MemberPicker({ accountId, id, initial, apply, cancel }: {
     <div className="min-h-0 space-y-3 overflow-y-auto">
     <span className="text-sm font-medium">已选 {selected.length} 人</span>
     {selected.length > 0 && <div className="flex flex-wrap gap-1">{selected.map(m =>
-      <Button key={m.id} size="xs" variant="secondary" aria-label={"移除成员 " + m.name}
-        onClick={() => remove(m.id)}>{m.name} ×</Button>)}</div>}
-    <input aria-label="搜索群成员" placeholder="搜索群成员昵称" className="w-full rounded-md border px-2 py-1.5 text-sm"
+      <Button key={m.id} size="xs" variant="secondary" aria-label={privacy ? "移除" + displayName(m) : "移除成员 " + m.name}
+        onClick={() => remove(m.id)}>{displayName(m)} ×</Button>)}</div>}
+    <input autoComplete="off" aria-label="搜索群成员" placeholder="搜索群成员昵称" className={`w-full rounded-md border px-2 py-1.5 text-sm ${privacy ? "[-webkit-text-security:disc]" : ""}`}
       value={search} onChange={e => { setSearch(e.target.value); setLimit(40); }} />
     <div className="space-y-0.5">
       {visible.slice(0, limit).map(m => {
         const checked = selected.some(s => s.id === m.id);
         return <label key={m.id} className="flex items-center gap-2 rounded px-1 py-1 hover:bg-muted">
           <input type="checkbox" checked={checked} onChange={() => checked ? remove(m.id) : change([...selected, { id: m.id, name: m.name }])} />
-          <WeiboAvatar src={m.avatar || ""} name={m.name} size="xs" />{m.name}
+          <WeiboAvatar src={privacy && `uid:${m.id}` === accountId ? undefined : m.avatar} name={displayName(m)} size="xs" />{displayName(m)}
         </label>;
       })}
       {visible.length > limit && <Button size="sm" variant="link" onClick={() => setLimit(limit + 40)}>显示更多成员</Button>}

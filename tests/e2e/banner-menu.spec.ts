@@ -14,6 +14,7 @@ test("keeps the banner menu at the pointer inside each viewport edge and dismiss
   } });
   await page.setViewportSize({ width: 900, height: 600 });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const row = page.getByTestId("message-1004");
   const menu = page.getByRole("menu", { name: "横幅操作" });
   await row.click({ button: "right" });

@@ -1,5 +1,6 @@
 "use client";
 
+import { usePrivacyMode } from "@/client/im/privacy";
 import React, {
   useCallback,
   useEffect,
@@ -33,7 +34,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { HISTORY_LOG_LEVEL, useHistoryTrace, type HistoryLogLevel } from "./useHistoryTrace";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -146,6 +146,7 @@ interface MessagePaneProps {
   onSaveDesktopReminder: (accountId: string, id: string, rule: DesktopGroupReminder) => void;
   onBannerFilterSaved: (accountId: string, id: string, filter: BannerFilter) => void;
   onToggleMute: (conversationKey: string, muted?: boolean, setting?: string) => void;
+  onLatestVisible: () => void;
   onMarkRead: () => void;
   onRetryMessages: () => void;
   jumpToMessageId?: string;
@@ -178,6 +179,7 @@ export const MessagePane = React.memo(function MessagePane({
   onToggleMute,
   onSaveDesktopReminder,
   onBannerFilterSaved,
+  onLatestVisible,
   onMarkRead,
   onRetryMessages,
   jumpToMessageId,
@@ -197,6 +199,7 @@ export const MessagePane = React.memo(function MessagePane({
     if (page) void extend("older");
     else loadTailHistory();
   }, [page, extend, loadTailHistory]);
+  const privacy = usePrivacyMode();
   const [bulletinExpanded, setBulletinExpanded] = useState<boolean>(false);
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
   const [dismissedJumpKey, setDismissedJumpKey] = useState<string | null>(null);
@@ -277,6 +280,14 @@ export const MessagePane = React.memo(function MessagePane({
     const names = new Set(messages.map(getMessageSenderName).filter(Boolean));
     return [...names].sort((first, second) => second.length - first.length);
   }, [messages]);
+  const noticeNames = useMemo(() => {
+    if (!privacy) return [];
+    const names = new Set(knownMentionNames.filter(name => name !== "用户" && name !== "系统通知"));
+    for (const name of [contact?.user.name, contact?.user.screen_name, currentUser?.name, currentUser?.screen_name]) {
+      if (name) names.add(name);
+    }
+    return [...names].sort((a, b) => b.length - a.length);
+  }, [privacy, knownMentionNames, contact?.user.name, contact?.user.screen_name, currentUser?.name, currentUser?.screen_name]);
   const hasUnreadAtOpen = !page && initialUnreadCount > 0;
   const unreadBoundaryIndex = useMemo(
     () => {
@@ -895,19 +906,19 @@ export const MessagePane = React.memo(function MessagePane({
       distanceFromBottom: Math.round(distanceFromBottom * 100) / 100,
     });
     setShowScrollBottom(renderedWindow.end < messages.length || distanceFromBottom > 240);
-    const userReachedBottom = distanceFromBottom < 100 &&
+    const userReachedBottom = distanceFromBottom <= 2 &&
       historyWheelDirectionRef.current === "down";
     if (userReachedBottom && historyAdjustmentRef.current) {
       stopHistoryAdjustment();
       recordHistoryScrollDiagnostic("history-adjustment-cancelled", { reason: "user-reached-bottom" });
     }
     setPinnedToBottom(
-      renderedWindow.end === messages.length && distanceFromBottom < 100 &&
+      renderedWindow.end === messages.length && distanceFromBottom <= 2 &&
         (!historyAdjustmentRef.current || userReachedBottom),
       "scroll-derived"
     );
 
-    if (distanceFromBottom < 100 && conversationKey && unreadBoundaryIndex >= 0 && !historyAdjustmentRef.current) {
+    if (distanceFromBottom <= 2 && conversationKey && unreadBoundaryIndex >= 0 && !historyAdjustmentRef.current) {
       setDismissedJumpKey(conversationKey);
     }
 
@@ -978,12 +989,12 @@ export const MessagePane = React.memo(function MessagePane({
     setRenderWindowState({ conversationKey, endMessageId: null });
     setReveal({ scope, id, reason: "quote" });
   }, [scope, conversationKey]);
-  const quote = useQuoteLookup(async (reply, signal, upstream) => {
+  const quote = useQuoteLookup(async (reply, depth, signal, upstream) => {
     const origin = getMessageId(reply);
     const row = document.getElementById(messageDomId(origin));
     const container = streamContainerRef.current;
     const offset = row && container ? row.getBoundingClientRect().top - container.getBoundingClientRect().top : undefined;
-    const id = await locateQuote(reply, signal, upstream, page?.messages);
+    const id = await locateQuote(reply, depth, signal, upstream, page?.messages);
     if (!id || signal.aborted) return null;
     return await visit(id, { id: origin, offset }, signal) ? id : null;
   }, chooseQuote);
@@ -1182,18 +1193,51 @@ export const MessagePane = React.memo(function MessagePane({
     </aside>
   ) : null;
 
+  // Measure after the initial unread jump and any pending layout corrections.
+  // The end of a historical page or an older rendered slice isn't the live end.
+  useEffect(() => {
+    const container = streamContainerRef.current;
+    if (!container || !conversationKey || !contact || !(currentUnreadCount || contact.hasMention) ||
+        loading || error || readState === "pending" || readState === "error" || page || jumpToMessageId ||
+        viewer.selectedIndex >= 0 || renderedWindow.end !== messages.length || !messages.length) return;
+    const latest = getMessageId(live[live.length - 1]);
+    const summary = getMessageId(contact.message);
+    if (/^\d+$/.test(summary) && /^\d+$/.test(latest) && BigInt(summary) > BigInt(latest) &&
+        !hidesBanner(contact.bannerFilter, contact.message)) return;
+    const check = () => {
+      if (container !== streamContainerRef.current || positionedConversationRef.current !== conversationKey ||
+          pendingScrollTargetRef.current || historyAdjustmentRef.current || container.clientHeight <= 0 ||
+          container.scrollHeight - container.scrollTop - container.clientHeight > 2) return;
+      onLatestVisible();
+    };
+    // An initial jump to the first unread can leave scrollTop at zero, so
+    // there may be no scroll event to reveal the shortcut back to the end.
+    const observer = new ResizeObserver(() => {
+      if (container.clientHeight > 0) {
+        setShowScrollBottom(container.scrollHeight - container.clientHeight - container.scrollTop > 240);
+        check();
+      }
+    });
+    observer.observe(container);
+    container.addEventListener("scroll", check);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    check();
+    return () => {
+      observer.disconnect();
+      container.removeEventListener("scroll", check);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [contact, conversationKey, currentUnreadCount, error, jumpToMessageId, live, loading, messages.length,
+    onLatestVisible, page, readState, renderedWindow.end, viewer.selectedIndex]);
+
   if (!contact || !conversationKey) {
-    return (
-      <>
-        <Empty className="flex-1 border-0 bg-background p-6 select-none">
-          <EmptyDescription>选择一个会话</EmptyDescription>
-        </Empty>
-        {historyDiagnosticPanel}
-      </>
-    );
+    return <div data-testid="empty-conversation" className="flex-1 bg-background" />;
   }
 
   const isGroup = contact.user.type === 2;
+  const title = privacy ? (isGroup ? "群聊 · ****" : "私信 · ****") : contact.user.name;
   const isMuted = contact.isMuted;
 
   return (
@@ -1210,13 +1254,13 @@ export const MessagePane = React.memo(function MessagePane({
         <div className="flex min-w-0 items-center gap-3">
           <WeiboAvatar
             src={contact.user.avatar_large || contact.user.profile_image_url}
-            name={contact.user.name}
+            name={title}
             isGroup={isGroup}
             verified={contact.user.verified}
             verifiedType={contact.user.verified_type}
             size="default"
           />
-          <h2 className="truncate text-base font-semibold text-foreground">{contact.user.name}</h2>
+          <h2 className="truncate text-base font-semibold text-foreground">{title}</h2>
         </div>
 
         <div className="flex flex-shrink-0 items-center gap-2">
@@ -1240,7 +1284,7 @@ export const MessagePane = React.memo(function MessagePane({
           </Button>
 
           {isGroup ? <GroupSettings ref={settings} key={scope} accountId={accountId} id={String(contact.user.id)}
-            name={contact.user.name} filter={filter} onFilterSaved={(account, group, next) => {
+            name={title} filter={filter} onFilterSaved={(account, group, next) => {
               setReveal(current => current?.scope === scope ? null : current);
               onBannerFilterSaved(account, group, next);
               requestAnimationFrame(() => {
@@ -1367,7 +1411,7 @@ export const MessagePane = React.memo(function MessagePane({
         </div>
       )}
 
-      {contact.bulletin && (
+      {!privacy && contact.bulletin && (
         <Collapsible
           open={bulletinExpanded}
           onOpenChange={setBulletinExpanded}
@@ -1509,15 +1553,16 @@ export const MessagePane = React.memo(function MessagePane({
             const noticeMenu = isNotice || kind === "recalled" && !messageItem.hasRecallArchive;
             const banner = isGroup && noticeMenu ? filterableBanner(messageItem) : undefined;
             const choice = banner && { ...banner, examples: [messageItem.content || messageItem.text || ""].filter(Boolean) };
-            const row = isNotice ? <MessageNotice message={messageItem} presentation={presentation} highlightQuery={highlightQuery} /> : (
+            const row = isNotice ? <MessageNotice message={messageItem} presentation={presentation}
+              knownNames={noticeNames} highlightQuery={highlightQuery} /> : (
               <MessageBubble
                 onReply={onReply}
                 onLike={onLike}
                 onOpenQuote={quote.open}
                 quoteFeedback={quote.feedback && getMessageId(quote.feedback.reply) === messageIdentifier
-                  ? <QuoteFeedback phase={quote.feedback.phase} cancel={quote.cancel} retry={() => quote.open(messageItem)} />
+                  ? <QuoteFeedback phase={quote.feedback.phase} cancel={quote.cancel} retry={quote.retry} />
                   : undefined}
-                knownMentionNames={(messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
+                knownMentionNames={messageItem.quote || (messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
                 message={messageItem}
                 presentation={presentation}
                 currentUser={currentUser}

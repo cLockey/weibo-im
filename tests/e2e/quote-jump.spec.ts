@@ -42,6 +42,7 @@ for (const recovered of [false, true]) {
       return route.fulfill({ json: { ok: true, ...envelope, messages: [target] } });
     });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     const bubble = page.getByTestId("message-501");
     await expect(page.getByTestId("message-80")).toHaveCount(0);
     await bubble.getByRole("button", { name: "original" }).click();
@@ -75,6 +76,7 @@ test("one quote scroll keeps the original anchor through two short pages", async
     } } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await page.getByTestId("message-501").getByRole("button", { name: "original" }).click();
   await expect(page.getByTestId("message-80")).toBeInViewport();
   const before = await page.getByRole("log").evaluate(el => {
@@ -104,6 +106,7 @@ test("automatic older pages after a quote retain the reader on failure and retry
     return route.fallback();
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await page.getByTestId("message-501").getByRole("button", { name: "original" }).click();
   await expect(page.getByTestId("message-80")).toBeInViewport();
   const up = () => page.getByRole("log").evaluate(el => {
@@ -137,6 +140,7 @@ test("a protocol reference loads the exact source past identical messages and sc
     return route.fulfill({ json: { ok: true, ...envelope, messages: found ? [msg(80, "original")] : [] } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await page.getByTestId("message-501").getByRole("button", { name: "original" }).click();
   const target = page.getByTestId("message-80");
   await expect(target).toBeInViewport();
@@ -164,6 +168,7 @@ test("an unresolved excerpt does not auto-select a local match", async ({ page }
     return route.fulfill({ json: { ok: true, ...envelope, messages: [msg(92, "original", "Alex"), unlinked] } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await expect(page.getByTestId("message-92")).toBeInViewport();
   await page.getByTestId("message-501").getByRole("button", { name: /original/ }).click();
   await expect(page.getByText("无法定位原消息")).toBeVisible();
@@ -191,6 +196,7 @@ test("missing relation can be recovered after a retry and a cancelled request ca
     return route.fulfill({ json: { ...envelope, ok: true, messages: [reply] } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const bubble = page.getByTestId("message-501");
   const button = bubble.getByRole("button", { name: "original" });
   await button.click();
@@ -224,6 +230,7 @@ test("a unique long excerpt jumps once without making the inferred relationship 
       ...(unique ? { inferredSourceId: parent.id } : {}) } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const button = page.getByTestId("message-501").getByRole("button", { name: /mountain railway/ });
   const previousTop = (await page.getByTestId("message-501").boundingBox())!.y;
   await button.click();
@@ -265,6 +272,7 @@ test("an unattributed quote jumps to a distant loaded parent while conversation 
       ...(remote ? { inferredSourceId: parent.id } : {}) } });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await page.getByRole("button", { name: "搜索本会话消息", exact: true }).click();
   const search = page.getByRole("textbox", { name: "搜索本会话消息", exact: true });
   await search.fill("wooden bridge");
@@ -285,6 +293,7 @@ test("a quote inside a visited interval returns through each reading position", 
     route.fulfill({ json: { ...envelope, ok: true, messages: [middle] } }));
   await timeline(page, middle);
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await page.getByTestId("message-501").getByRole("button", { name: "original" }).click();
   await page.getByTestId("message-80").getByRole("button", { name: /neighbor 78/ }).click();
   await expect(page.getByTestId("message-78").locator('[data-slot="message-bubble"]')).toHaveClass(/ring-highlight/);

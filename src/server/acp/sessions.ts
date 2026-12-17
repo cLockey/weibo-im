@@ -6,7 +6,9 @@ import {
   listAgentSessions,
   updateAgentSession,
 } from "@/server/store";
-import { InvalidParamsError } from "@/server/weibo/errors";
+import { InvalidParamsError, WeiboApiError } from "@/server/weibo/errors";
+import { sessionForAccount } from "@/server/weibo/mutation";
+import { getServerSession } from "@/server/weibo/session";
 import type {
   AcpConfigOption,
   AgentSessionEvent,
@@ -20,8 +22,8 @@ import type {
 import type { ConversationKey } from "@/types/api";
 import { getAdapterSpec, resolveAdapter, type AdapterSpec, type ResolvedAdapter } from "./adapters";
 import { CODEX_MODEL_UNAVAILABLE } from "./codex-diagnostics";
-import { currentSelectValue, findConfigOption, selectOffersValue, type ConfigOptionKind } from "./config";
-import { composePrompt } from "./context";
+import { currentSelectValue, findConfigOption, selectOffersValue, withCustomModel, type ConfigOptionKind } from "./config";
+import { composeFeedPrompt, composePrompt } from "./context";
 import { ensureAgentWorkspace } from "./env";
 import {
   AcpError,
@@ -98,7 +100,7 @@ function recordCurrentConfig(managed: ManagedProcess): void {
   const model = currentSelectValue(managed.configOptions, "model");
   const effort = currentSelectValue(managed.configOptions, "effort");
   if (model !== record.model || effort !== record.effort) {
-    updateAgentSession(record.id, { model, effort, updatedAt: nowSeconds() });
+    updateAgentSession(record.id, { model, customModel: Boolean(model && model === managed.adapter.customModel), effort, updatedAt: nowSeconds() });
   }
 }
 
@@ -107,6 +109,7 @@ function requireSession(id: string): AgentSessionRecord {
   if (!record) {
     throw new SessionNotFoundError();
   }
+  if (record.feed) sessionForAccount(record.feed.accountId);
   return record;
 }
 
@@ -179,7 +182,8 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
     deleteAgentSession(record.id);
     throw new NeverPromptedError();
   }
-  const adapter = requireAdapter(record.agentId);
+  const base = requireAdapter(record.agentId);
+  const adapter = record.customModel ? withCustomModel(base, record.model) : base;
   // Rewrites AGENTS.md when this server process has not done so yet; the session keeps its cwd.
   ensureAgentWorkspace();
   const managed = spawnAgentProcess({
@@ -194,6 +198,7 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
       await initializeAgent(managed);
       await loadAgentSession(managed, record.acpSessionId, record.cwd);
       await restoreSessionConfig(managed, record);
+      verifyCustomModel(managed);
       markReady(managed);
       recordCurrentConfig(managed);
     } catch (error: unknown) {
@@ -207,8 +212,17 @@ export function acquireProcess(record: AgentSessionRecord): ManagedProcess {
   return managed;
 }
 
+function verifyCustomModel(managed: ManagedProcess) {
+  const requested = managed.adapter.customModel;
+  if (requested && currentSelectValue(managed.configOptions, "model") !== requested) {
+    throw new AcpError("Codex 没有采用手填的模型，请确认模型 ID 或从列表中选择。", 422, "MODEL_UNAVAILABLE");
+  }
+}
+
 export async function createSession(input: CreateAgentSessionRequest): Promise<AgentSessionResponse> {
-  const adapter = requireAdapter(input.agentId);
+  if (input.feed) sessionForAccount(input.feed.accountId);
+  const base = requireAdapter(input.agentId);
+  const adapter = input.customModel ? withCustomModel(base, input.model) : base;
   const workspace = ensureAgentWorkspace();
   const id = randomUUID();
   const managed = spawnAgentProcess({
@@ -221,7 +235,8 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
   managed.ready = (async () => {
     await initializeAgent(managed);
     await createAgentSession(managed, workspace);
-    if (input.model !== undefined) {
+    verifyCustomModel(managed);
+    if (!input.customModel && input.model !== undefined) {
       await selectOption(managed, "model", input.model);
     }
     if (input.effort !== undefined) {
@@ -230,8 +245,9 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
   })();
   try {
     await managed.ready;
+    if (input.feed) sessionForAccount(input.feed.accountId);
   } catch (error: unknown) {
-    const failure = toAcpError(managed, error, "session.new");
+    const failure = error instanceof WeiboApiError ? error : toAcpError(managed, error, "session.new");
     retireProcess(managed, "failed");
     await waitForExit(managed);
     throw failure;
@@ -245,8 +261,10 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
     title: null,
     cwd: workspace,
     model: currentSelectValue(managed.configOptions, "model"),
+    ...(input.customModel ? { customModel: true } : {}),
     effort: currentSelectValue(managed.configOptions, "effort"),
     conversationKey: input.conversationKey ?? null,
+    ...(input.feed ? { feed: input.feed } : {}),
     promptCount: 0,
     createdAt: now,
     updatedAt: now,
@@ -257,7 +275,8 @@ export async function createSession(input: CreateAgentSessionRequest): Promise<A
 }
 
 export function listSessions(): AgentSessionRecord[] {
-  return listAgentSessions();
+  const accountId = getServerSession()?.accountId;
+  return listAgentSessions().filter(record => !record.feed || record.feed.accountId === accountId);
 }
 
 export function getSessionDetail(id: string): AgentSessionResponse {
@@ -274,10 +293,14 @@ export function getSessionDetail(id: string): AgentSessionResponse {
 /**
  * Starts a turn and returns as soon as the agent accepted it; progress flows over SSE.
  * Context is injected on the first turn and whenever the caller binds a different
- * conversation than the one recorded on the session.
+ * conversation than the one recorded on the session. A feed scope applies to one turn only.
  */
 export async function promptSession(id: string, input: PromptRequest): Promise<{ turnId: string }> {
-  const managed = acquireProcess(requireSession(id));
+  const initial = requireSession(id);
+  if (initial.feed?.accountId !== input.feed?.accountId) {
+    throw new InvalidParamsError("Use the original session type and account for each question");
+  }
+  const managed = acquireProcess(initial);
   await awaitWritableProcess(managed);
   if (managed.turn) {
     throw new SessionBusyError();
@@ -291,17 +314,20 @@ export async function promptSession(id: string, input: PromptRequest): Promise<{
   // landed meanwhile has already written a title the derived one must not clobber.
   const record = requireSession(id);
 
-  const effectiveKey: ConversationKey | null =
+  const effectiveKey: ConversationKey | null = input.feed ? null :
     input.conversationKeys !== undefined ? input.conversationKeys[0] ?? null :
       input.conversationKey === undefined ? record.conversationKey : input.conversationKey;
   const inject = effectiveKey !== record.conversationKey || (record.promptCount === 0 && effectiveKey !== null);
-  const text = composePrompt(input.text, input.conversationKeys ?? (inject ? effectiveKey : undefined));
+  const text = input.feed
+    ? composeFeedPrompt(input.text, input.feed)
+    : composePrompt(input.text, input.conversationKeys ?? (inject ? effectiveKey : undefined));
   const turnId = randomUUID();
 
   beginTurn(managed, turnId);
   updateAgentSession(id, {
     promptCount: record.promptCount + 1,
     conversationKey: effectiveKey,
+    feed: input.feed,
     title: record.title ?? deriveTitle(input.text),
     updatedAt: nowSeconds(),
   });
@@ -361,6 +387,7 @@ export async function setSessionConfig(
   const options = await setConfigOption(managed, input.configId, input.value);
   updateAgentSession(id, {
     model: currentSelectValue(options, "model"),
+    customModel: Boolean(managed.adapter.customModel && managed.adapter.customModel === currentSelectValue(options, "model")),
     effort: currentSelectValue(options, "effort"),
     updatedAt: nowSeconds(),
   });
@@ -392,7 +419,8 @@ export async function closeSession(id: string): Promise<void> {
  */
 export async function runSubscription(id: string, sink: EventSink): Promise<void> {
   const record = getAgentSession(id);
-  if (!record) {
+  const visible = () => !record?.feed || record.feed.accountId === getServerSession()?.accountId;
+  if (!record || !visible()) {
     sink.send({ type: "session_error", sessionId: id, code: "SESSION_NOT_FOUND", message: "Agent session not found" });
     sink.close();
     return;
@@ -460,8 +488,9 @@ export async function runSubscription(id: string, sink: EventSink): Promise<void
   const listener = {
     onEvent: (event: AgentSessionEvent, sequence: number, retained: boolean) => {
       // A subscriber that disconnected is dropped on the next event; the sink is already closed.
-      if (sink.closed) {
+      if (sink.closed || !visible()) {
         managed.listeners.delete(listener);
+        if (!sink.closed) sink.close();
         return;
       }
       if (retained) {
@@ -488,11 +517,18 @@ export async function runSubscription(id: string, sink: EventSink): Promise<void
   try {
     await managed.ready;
   } catch (error: unknown) {
-    flush();
-    const failure = toAcpError(managed, error, "session.load");
-    sink.send({ type: "session_error", sessionId: id, code: failure.errorCode, message: failure.message });
+    if (visible()) {
+      flush();
+      const failure = toAcpError(managed, error, "session.load");
+      sink.send({ type: "session_error", sessionId: id, code: failure.errorCode, message: failure.message });
+    }
     managed.listeners.delete(listener);
     sink.close();
+    return;
+  }
+  if (sink.closed || !visible()) {
+    managed.listeners.delete(listener);
+    if (!sink.closed) sink.close();
     return;
   }
   flush();

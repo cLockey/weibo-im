@@ -5,6 +5,9 @@ import type { WeiboContact } from "@/types/im";
 import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { usePanelRef, type PanelImperativeHandle } from "react-resizable-panels";
 import { AgentPanel } from "@/components/agent/AgentPanel";
+import { AskFeedAgent } from "@/client/agent/ask-feed";
+import { useAgentController } from "@/client/agent/useAgentController";
+import type { FeedSource } from "@/domain/agent/feed";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import type { ConversationKey } from "@/types/api";
 
@@ -79,6 +82,7 @@ function WorkspaceHandle({ panel, side, ...props }: WorkspaceHandleProps) {
 }
 
 type WorkspacePanelsProps = {
+  feed?: FeedSource;
   contacts: WeiboContact[];
   conversations: ReactNode;
   children: ReactNode;
@@ -87,7 +91,7 @@ type WorkspacePanelsProps = {
   onOpenMessage: (key: ConversationKey, messageId: string) => void;
 };
 
-export default function WorkspacePanels({ contacts, conversations, children, conversationKey, conversationName, onOpenMessage }: WorkspacePanelsProps) {
+export default function WorkspacePanels({ contacts, conversations, children, conversationKey, conversationName, onOpenMessage, feed }: WorkspacePanelsProps) {
   const [contactWidth] = useState(() => storedWidth(CONTACT_WIDTH));
   const [agentWidth, setAgentWidth] = useState(() => storedWidth(AGENT_WIDTH));
   const [agentOpen, setAgentOpen] = useState(() => readSetting(AGENT_OPEN_KEY) === "true");
@@ -95,6 +99,10 @@ export default function WorkspacePanels({ contacts, conversations, children, con
   const divider = useRef<HTMLDivElement>(null);
   const contactsPanel = usePanelRef();
   const agentPanel = usePanelRef();
+  // Keep drafts and selected sessions separate across surfaces, including when the panel collapses.
+  const chatAgent = useAgentController({ conversationKey, conversationName, enabled: agentOpen && !feed });
+  const feedAgent = useAgentController({ conversationKey: null, feed, enabled: agentOpen && !!feed });
+  const [askRequest, setAskRequest] = useState(0);
 
   function toggleAgent() {
     if (!agentOpen) setAgentWidth(storedWidth(AGENT_WIDTH));
@@ -102,8 +110,17 @@ export default function WorkspacePanels({ contacts, conversations, children, con
     setAgentOpen(!agentOpen);
   }
 
+  function askFeedAgent() {
+    if (!agentOpen) toggleAgent();
+    setAskRequest(value => value + 1);
+  }
+
   const agent = (
     <AgentPanel
+      key={feed ? "feed-" + askRequest : "chat"}
+      agent={feed ? feedAgent : chatAgent}
+      feed={feed}
+      askRequest={askRequest}
       contacts={contacts}
       open={agentOpen}
       onToggle={toggleAgent}
@@ -152,7 +169,7 @@ export default function WorkspacePanels({ contacts, conversations, children, con
           }}
         >
           <ResizablePanel id="im-main-panel" minSize={MESSAGE_MIN_WIDTH} className="flex min-h-0 min-w-0 flex-col" style={PANEL_STYLE}>
-            {children}
+            <AskFeedAgent value={askFeedAgent}>{children}</AskFeedAgent>
           </ResizablePanel>
           {agentOpen && (
             <>

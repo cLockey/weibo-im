@@ -75,15 +75,15 @@ async function describeAgent(spec: AdapterSpec, refresh: boolean): Promise<Agent
   return descriptor;
 }
 
-export async function optionsForAgentModel(agentId: AgentId, model: string) {
+export async function optionsForAgentModel(agentId: AgentId, model?: string) {
   const spec = getAdapterSpec(agentId);
   if (!spec) throw new AgentUnavailableError("The selected Agent is unavailable");
   const adapter = resolveAdapter(spec);
-  const key = `model-options:${agentId}:${resolutionFingerprint(adapter)}:${model}`;
+  const key = `model-options:${agentId}:${resolutionFingerprint(adapter)}:${model ?? ""}`;
   const inflight = acpGlobals().probing;
   let pending = inflight.get(key);
   if (!pending) {
-    pending = runProbe(adapter, key, model).finally(() => inflight.delete(key));
+    pending = runProbe(adapter, key, { model }).finally(() => inflight.delete(key));
     inflight.set(key, pending);
   }
   const descriptor = await pending;
@@ -94,7 +94,7 @@ export async function optionsForAgentModel(agentId: AgentId, model: string) {
   return descriptor.configOptions ?? [];
 }
 
-async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: string): Promise<AgentDescriptor> {
+async function runProbe(adapter: ResolvedAdapter, key: string, options?: { model?: string }): Promise<AgentDescriptor> {
   const workspace = ensureAgentWorkspace();
   const managed = spawnAgentProcess({
     key,
@@ -106,10 +106,12 @@ async function runProbe(adapter: ResolvedAdapter, key: string, requestedModel?: 
   let reason: string | null = null;
   let reasonCode: string | undefined;
   try {
-    const handshakeOnly = adapter.source === "detected" && requestedModel === undefined;
+    // Discovery stays cheap. Only the selected Agent needs a disposable session before the first question.
+    const handshakeOnly = adapter.source === "detected" && !options;
     const initialized = await initializeAgent(managed, handshakeOnly ? 8000 : undefined);
     agentVersion = initialized.agentInfo?.version ?? null;
     if (!handshakeOnly) await createAgentSession(managed, workspace);
+    const requestedModel = options?.model;
     if (requestedModel !== undefined) {
       const option = findConfigOption(managed.configOptions, "model");
       if (!option || !selectOffersValue(option, requestedModel)) {

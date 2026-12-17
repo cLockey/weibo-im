@@ -1,4 +1,4 @@
-import { WeiboContact, WeiboMessage, WeiboUser, WeiboUrlObject, WeiboBulletin } from "@/types/im";
+import { MessageQuote, WeiboContact, WeiboMessage, WeiboUser, WeiboUrlObject, WeiboBulletin } from "@/types/im";
 import { classifyMessage, isBroadcastNotice, recallTombstoneText } from "@/domain/im/message-kind";
 import { isImageAttachment } from "@/domain/im/message-content";
 import { isMessageMention, resolveImageUrl, VIDEO_MEDIA_TYPE } from "@/domain/im/message";
@@ -6,9 +6,9 @@ import { isArchivableContactType } from "@/domain/im/conversation";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import { nativeAirborneNotice, readGroupNotices } from "./group-notices";
 import { normalizeReactions } from "./reactions";
-import { quoteMessage, splitGroupReply } from "@/domain/im/message-quote";
+import { groupReplyPreview, MAX_QUOTE_DEPTH, quoteMessage, supplementQuote } from "@/domain/im/message-quote";
 import { parsePictureInfos } from "@/domain/im/message-image";
-import { classifyBanner } from "./banner-class";
+import { classifyBanner, noticeBody } from "./banner-class";
 
 export interface RawWeiboUser {
   id?: number | string;
@@ -131,22 +131,48 @@ export function quoteSourceId(raw: Pick<RawWeiboMsg, "group_chat_xinfo" | "sourc
     raw.source_msg?.mid, raw.annotations?.source_msg_id].map(referenceId).find(Boolean);
 }
 
+function readQuote(
+  raw: RawWeiboMsg, excerpt: MessageQuote | undefined, ownUserId: string | undefined,
+  remaining: number, seen?: Set<string | RawWeiboMsg>,
+): MessageQuote | undefined {
+  const id = quoteSourceId(raw);
+  const source = raw.source_msg;
+  if (!id && !source) return excerpt;
+  const sourceId = referenceId(source?.id) ?? referenceId(source?.mid);
+  seen ??= new Set([String(raw.id || raw.mid || ""), raw]);
+  if (id && seen.has(id)) return;
+  if (!source || typeof source !== "object" || (sourceId && sourceId !== id)) {
+    if (!id) return excerpt;
+    return excerpt?.text.trim() ? { ...excerpt, id } : { sender: "", text: "原消息", id, placeholder: true };
+  }
+  if (seen.has(source)) return;
+  if (id) seen.add(id);
+  seen.add(source);
+  const original = normalizeRecord(source, ownUserId, remaining - 1, seen);
+  const preview = quoteMessage(original);
+  const quote: MessageQuote = { sender: preview.sender, text: preview.text };
+  if (id) quote.id = id;
+  if (original.isRecalled) return quote;
+  if (original.quote) quote.parent = original.quote;
+  if (!original.text?.trim() && !original.media_type && !original.imageUrl &&
+    !original.pic_infos?.length && !original.url_objects?.length) {
+    quote.text = "原消息";
+    quote.placeholder = true;
+  }
+  return excerpt ? supplementQuote(quote, excerpt, remaining) : quote;
+}
+
 export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): WeiboMessage {
+  return normalizeRecord(rawMessage, ownUserId, MAX_QUOTE_DEPTH);
+}
+
+function normalizeRecord(
+  rawMessage: RawWeiboMsg, ownUserId: string | undefined, remaining: number, seen?: Set<string | RawWeiboMsg>,
+): WeiboMessage {
   const messageId = String(rawMessage.id || rawMessage.mid || "");
   const messageMid = String(rawMessage.mid || rawMessage.id || "");
   const bodyContent = rawMessage.content || rawMessage.text || "";
-  const groupReply = !rawMessage.source_msg
-    ? splitGroupReply(bodyContent) : undefined;
-  const source = rawMessage.source_msg;
-  const sourceId = quoteSourceId(rawMessage);
-  let quote = groupReply?.quote;
-  if (source && typeof source === "object") {
-    // A reply to a reply displays one level, even when history embeds multiple records.
-    const original = normalizeMessage({ ...source, source_msg: undefined, source_msg_id: undefined }, ownUserId);
-    const preview = quoteMessage(original);
-    quote = { sender: preview.sender, text: preview.text };
-  }
-  if (sourceId) quote = { sender: "", text: "原消息", ...quote, id: sourceId };
+  const groupReply = groupReplyPreview(bodyContent, remaining);
 
   let timeSeconds = 0;
   if (rawMessage.time !== undefined && rawMessage.time !== null) {
@@ -185,6 +211,11 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
   const kind = classifyMessage(rawMessage);
   const isRecalled = kind === "recalled";
   const isJoinNotice = kind === "join-notice";
+  const notice = isJoinNotice || kind === "system-notice" ? noticeBody(rawMessage, bodyContent) : undefined;
+  const text = notice?.text ?? groupReply?.reply ?? bodyContent;
+  const quote = !isRecalled && remaining > 0
+    ? readQuote(rawMessage, groupReply?.quote, ownUserId, remaining, seen)
+    : undefined;
 
   let isSelf = false;
   if (ownUserId && ownUserId.trim().length > 0) {
@@ -197,9 +228,10 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     banner: classifyBanner(rawMessage),
     id: messageId,
     mid: messageMid,
-    text: groupReply?.reply ?? bodyContent,
-    content: groupReply?.reply ?? bodyContent,
-    ...(quote && !isRecalled ? { quote } : {}),
+    text,
+    content: text,
+    ...(notice?.masked && { maskedNotice: notice.masked }),
+    ...(quote ? { quote } : {}),
     created_at: timeString,
     time: timeSeconds,
     sender_id: senderIdNumber,

@@ -10,7 +10,7 @@ import { asNumber } from "./ord";
 export type AgentSessionPatch = Partial<Omit<AgentSessionRecord, "id">>;
 
 const SELECT_COLUMNS =
-  "id, agent_id, acp_session_id, title, cwd, model, effort, conversation_key, prompt_count, created_at, updated_at";
+  "id, agent_id, acp_session_id, title, cwd, model, custom_model, effort, conversation_key, feed_scope, prompt_count, created_at, updated_at";
 
 interface RawAgentSessionRecord {
   id: string;
@@ -19,8 +19,10 @@ interface RawAgentSessionRecord {
   title: string | null;
   cwd: string;
   model: string | null;
+  custom_model: number;
   effort: string | null;
   conversation_key: string | null;
+  feed_scope: string | null;
   prompt_count: number | bigint;
   created_at: number | bigint;
   updated_at: number | bigint;
@@ -34,8 +36,10 @@ function toRecord(record: RawAgentSessionRecord): AgentSessionRecord {
     title: record.title,
     cwd: record.cwd,
     model: record.model,
+    ...(record.custom_model ? { customModel: true } : {}),
     effort: record.effort,
     conversationKey: record.conversation_key as ConversationKey | null,
+    ...(record.feed_scope !== null ? { feed: JSON.parse(record.feed_scope) } : {}),
     promptCount: asNumber(record.prompt_count),
     createdAt: asNumber(record.created_at),
     updatedAt: asNumber(record.updated_at),
@@ -48,8 +52,10 @@ const COLUMN_BY_FIELD: Record<keyof AgentSessionPatch, string> = {
   title: "title",
   cwd: "cwd",
   model: "model",
+  customModel: "custom_model",
   effort: "effort",
   conversationKey: "conversation_key",
+  feed: "feed_scope",
   promptCount: "prompt_count",
   createdAt: "created_at",
   updatedAt: "updated_at",
@@ -73,9 +79,9 @@ export function insertAgentSession(record: AgentSessionRecord): void {
   getDatabase()
     .prepare(
       `insert into agent_sessions (
-         id, agent_id, acp_session_id, title, cwd, model, effort,
-         conversation_key, prompt_count, created_at, updated_at
-       ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         id, agent_id, acp_session_id, title, cwd, model, custom_model, effort,
+         conversation_key, feed_scope, prompt_count, created_at, updated_at
+       ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       record.id,
@@ -84,8 +90,10 @@ export function insertAgentSession(record: AgentSessionRecord): void {
       record.title,
       record.cwd,
       record.model,
+      record.customModel ? 1 : 0,
       record.effort,
       record.conversationKey,
+      record.feed ? JSON.stringify(record.feed) : null,
       record.promptCount,
       record.createdAt,
       record.updatedAt
@@ -104,7 +112,8 @@ export function updateAgentSession(
       continue;
     }
     assignments.push(`${COLUMN_BY_FIELD[field]} = ?`);
-    values.push(value as string | number | null);
+    values.push(typeof value === "boolean" ? Number(value) :
+      value !== null && typeof value === "object" ? JSON.stringify(value) : value);
   }
   if (assignments.length === 0) {
     return getAgentSession(id);

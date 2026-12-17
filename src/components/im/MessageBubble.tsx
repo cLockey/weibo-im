@@ -1,9 +1,11 @@
 "use client";
 
+import { usePrivacyMode } from "@/client/im/privacy";
 import React, { useMemo, useState } from "react";
 import { Reply, ThumbsUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { buildMessageBody, messageBodyPlainText } from "@/domain/im/message-body";
+import { buildNoticeBody } from "@/domain/im/notice-body";
 import { TextActionMenu } from "./TextActionMenu";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { menuItemStyle } from "./MessageActionMenu";
@@ -14,6 +16,7 @@ import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
 import { HighlightedText, MessageSegments } from "./MessageSegments";
 import { MessageReactions } from "./MessageReactions";
+import { QuotePreview } from "./QuotePreview";
 import { WeiboAvatar } from "./WeiboAvatar";
 
 /**
@@ -54,6 +57,7 @@ export interface CurrentUserSummary {
 interface MessageNoticeProps {
   message: WeiboMessage;
   presentation: MessagePresentation;
+  knownNames: readonly string[];
   highlightQuery?: string;
 }
 
@@ -78,9 +82,11 @@ function ignoreOpenedNoticeImage() {
 export const MessageNotice = React.memo(function MessageNotice({
   message,
   presentation,
+  knownNames,
   highlightQuery,
 }: MessageNoticeProps) {
-  const segments = useMemo(() => buildMessageBody(message), [message]);
+  const privacy = usePrivacyMode();
+  const segments = useMemo(() => buildNoticeBody(message, privacy, knownNames), [message, privacy, knownNames]);
 
   return (
     <div
@@ -92,7 +98,7 @@ export const MessageNotice = React.memo(function MessageNotice({
       {/* A block wrapper, not a `<span>`: a body segment renders as a `<p>`, which is flow content. */}
       <div
         className={cn(
-          "max-w-[80%] rounded-full bg-notice px-3 py-0.5 text-center text-xs text-notice-foreground transition-colors duration-500",
+          "max-w-[80%] rounded-xl bg-notice px-3 py-0.5 text-center text-xs text-notice-foreground wrap-anywhere transition-colors duration-500",
           presentation.isFlashed && "bg-highlight text-highlight-foreground"
         )}
       >
@@ -108,13 +114,14 @@ export const MessageNotice = React.memo(function MessageNotice({
   );
 }, (previous, next) =>
   previous.message === next.message &&
+  previous.knownNames === next.knownNames &&
   previous.highlightQuery === next.highlightQuery &&
   isSamePresentation(previous.presentation, next.presentation));
 
 interface MessageBubbleProps {
   onReply: (message: WeiboMessage) => void;
   onLike?: (id: string, selected: boolean) => Promise<void>;
-  onOpenQuote: (reply: WeiboMessage) => void;
+  onOpenQuote: (reply: WeiboMessage, depth: number) => void;
   quoteFeedback?: React.ReactNode;
   message: WeiboMessage;
   knownMentionNames?: readonly string[];
@@ -133,6 +140,7 @@ export const MessageBubble = React.memo(function MessageBubble({
   highlightQuery,
   onOpenImage,
 }: MessageBubbleProps) {
+  const privacy = usePrivacyMode();
   const segments = useMemo(() => buildMessageBody(message, knownMentionNames), [message, knownMentionNames]);
   const { isSelf, isMentioned, isGroupContinued, isFlashed } = presentation;
   const recalled = presentation.kind === "recalled";
@@ -152,7 +160,7 @@ export const MessageBubble = React.memo(function MessageBubble({
     }
   }
   if (recalled && !message.hasRecallArchive) {
-    const notice = getRecallNotice(message) ?? "一条消息已撤回";
+    const notice = (!privacy ? getRecallNotice(message) : null) ?? "一条消息已撤回";
     const label = <HighlightedText text={notice} ranges={highlightRanges(notice, highlightQuery || "")} />;
     return (
       <div data-testid={presentation.testId} data-message-kind="recalled" id={presentation.domId}
@@ -198,6 +206,8 @@ export const MessageBubble = React.memo(function MessageBubble({
       data-slot="message-bubble"
       className={cn(
         "min-w-0 rounded-2xl border px-3 py-1.5 text-sm leading-relaxed break-words shadow-2xs transition-colors duration-500",
+        message.quote && "max-w-full",
+        message.quote && (isSelf ? "self-end" : "self-start"),
         isSelf
           ? "rounded-tr-xs border-bubble-self-border bg-bubble-self text-foreground"
           : isMentioned
@@ -240,7 +250,7 @@ export const MessageBubble = React.memo(function MessageBubble({
         isSelf ? "ml-auto flex-row-reverse" : "mr-auto"
       )}
     >
-      {isGroupContinued ? (
+      {isGroupContinued || (privacy && isSelf) ? (
         // A spacer, not a hover-revealed clock: the clock is in the bubble now, and the column has
         // to stay reserved so a continued row lines up with the first row of its run.
         <div className="w-8 flex-shrink-0" aria-hidden />
@@ -258,7 +268,7 @@ export const MessageBubble = React.memo(function MessageBubble({
       )}
 
       <div className="flex min-w-0 flex-col">
-        {!isSelf && !isGroupContinued && (
+        {!privacy && !isSelf && !isGroupContinued && (
           <div className="mb-0.5 flex items-center gap-1.5 px-1">
             <span className="text-xs font-semibold text-foreground">{senderName}</span>
           </div>
@@ -270,10 +280,8 @@ export const MessageBubble = React.memo(function MessageBubble({
           </TextActionMenu>}
           {recalled && <span className="shrink-0 text-2xs text-muted-foreground">已撤回</span>}
         </div>
-        {message.quote && <button type="button" title="定位原消息" onClick={() => onOpenQuote(message)}
-          className="mt-1 max-w-sm cursor-pointer rounded-md border-l-2 border-border bg-muted px-2 py-1 text-left text-xs text-muted-foreground hover:border-primary hover:text-foreground focus-visible:outline-ring">
-          <span className="line-clamp-2">{message.quote.sender && message.quote.sender + "："}{message.quote.text}</span>
-        </button>}
+        {message.quote && <QuotePreview quote={message.quote} isSelf={isSelf} knownNames={knownMentionNames}
+          onLocate={depth => onOpenQuote(message, depth)} />}
         {quoteFeedback}
         {!!message.reactions?.length && <MessageReactions reactions={message.reactions}
           onLike={onLike && !recalled ? toggleLike : undefined} busy={busy} />}

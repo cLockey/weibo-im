@@ -12,6 +12,8 @@ import {
   settleBackfillsForTests,
 } from "@/server/im/read-through";
 import type { ReadMessagesResult } from "@/server/im/read-through";
+import { readTimeline } from "@/server/im/timeline";
+import { MAX_QUOTE_DEPTH } from "@/domain/im/message-quote";
 import {
   countMessages,
   getDatabase,
@@ -26,6 +28,7 @@ import {
   upsertMessages,
 } from "@/server/store";
 import type { MessageUpsert } from "@/server/store";
+import * as messageStore from "@/server/store/messages";
 import { getServerSession, type ServerSession } from "@/server/weibo/session";
 import { GroupArchive } from "@/server/im/group-archive";
 
@@ -772,6 +775,85 @@ describe("recall handling across reads", () => {
   });
 });
 
+describe("cached quote previews", () => {
+  it("loads each missing ID once in the same batch and reuses sources from the current page", async () => {
+    const [one, two, three, four, five] = makeHistory(5, 10);
+    seed(["1001", "1002"]);
+    const history = [
+      { ...one, source_msg_id: "1001" }, { ...two, source_msg_id: "1002" },
+      { ...three, source_msg_id: "1001" }, { ...four, source_msg_id: one.id },
+      { ...five, source_msg_id: "1003" },
+    ];
+    installUpstream(history);
+    const load = vi.spyOn(messageStore, "storedMessagesById");
+    const { newMessages } = await readLatestMessages(SESSION, { id: "101", isGroup: true });
+    expect(newMessages.map(message => message.quote?.text))
+      .toEqual(["message-1001", "message-1002", "message-1001", one.content, "原消息"]);
+    expect(newMessages[3].quote?.parent).toEqual(newMessages[0].quote);
+    expect(load).toHaveBeenCalledExactlyOnceWith(SESSION.accountId, KEY, ["1001", "1002", "1003"]);
+  });
+
+  it.each([true, false])("completes chains outside the page without upstream probes (group=%s)", async isGroup => {
+    const key = isGroup ? KEY : "dm:101";
+    const parent = { ...makeHistory(1, 2)[0], sender_screen_name: "乙", source_msg_id: "1001" };
+    const original = { ...makeHistory(1)[0], sender_screen_name: "甲" };
+    const reply = { ...makeHistory(1, 4)[0], source_msg_id: parent.id };
+    const upstream = installUpstream([original, parent, reply]);
+    const params = { id: "101", isGroup, before: null };
+    await readMessages(SESSION, { ...params, count: 20 });
+    const expected = {
+      id: parent.id, sender: "乙", text: parent.content,
+      parent: { id: original.id, sender: "甲", text: original.content },
+    };
+    const page = await readMessages(SESSION, { ...params, count: 1 });
+    expect(page.messages).toHaveLength(1);
+    expect(page.messages[0].quote).toEqual(expected);
+    const timeline = await readTimeline(SESSION, key, reply.id, "around", new AbortController().signal);
+    expect(timeline?.messages.find(message => message.id === reply.id)?.quote).toEqual(expected);
+    expect(upstream.calls).toHaveLength(1);
+  });
+
+  it("does not expose another account, conversation or the archive behind a recall", async () => {
+    const [original, reply] = makeHistory(2);
+    const upstream = installUpstream([original]);
+    await readLatestMessages({ ...SESSION, accountId: "uid:9002" }, { id: "101", isGroup: true });
+    await readLatestMessages(SESSION, { id: "101", isGroup: false });
+    seed([reply.id], { quoteSourceId: original.id });
+    const read = async () => (await readQuoteRecord(SESSION, KEY, reply.id, false))[0].quote;
+    expect(await read()).toEqual({ id: original.id, sender: "", text: "原消息", placeholder: true });
+    seed([original.id]);
+    expect(await read()).toEqual({ id: original.id, sender: "", text: original.content });
+    seed([original.id], { isRecalled: true, rawJson: JSON.stringify({ ...original, type: 344 }) });
+    expect(await read()).toEqual({ id: original.id, sender: "", text: "[消息已撤回]" });
+    expect(upstream.calls).toHaveLength(2);
+  });
+
+  it("keeps an embedded excerpt and does not graft a conflicting cached chain onto it", async () => {
+    seed(["1001"]);
+    seed(["1002"], { quoteSourceId: "1001" });
+    seed(["1003"], { rawJson: JSON.stringify({
+      id: "1003", content: "reply", source_msg: { id: "1002", content: "embedded text" },
+    }) });
+    expect((await readQuoteRecord(SESSION, KEY, "1003", false))[0].quote)
+      .toEqual({ id: "1002", sender: "", text: "embedded text" });
+  });
+
+  it("bounds cached chains and stops at a repeated ID", async () => {
+    seed(["1001"], { quoteSourceId: "1002" });
+    seed(["1002"], { quoteSourceId: "1001" });
+    expect((await readQuoteRecord(SESSION, KEY, "1002", false))[0].quote)
+      .toEqual({ id: "1001", sender: "", text: "message-1001" });
+    const head = 1003 + MAX_QUOTE_DEPTH;
+    for (let id = 1003; id <= head; id++) seed([String(id)], { quoteSourceId: String(id - 1) });
+    let quote = (await readQuoteRecord(SESSION, KEY, String(head), false))[0].quote;
+    for (let depth = 1; depth <= MAX_QUOTE_DEPTH; depth++) {
+      expect(quote?.id).toBe(String(head - depth));
+      quote = quote?.parent;
+    }
+    expect(quote).toBeUndefined();
+  });
+});
+
 describe("contacts read-through", () => {
   const contactRecord = (id: string, type: number, unread: number) => ({
     user: { id, type, name: `contact-${id}`, screen_name: `contact-${id}`, profile_image_url: "" },
@@ -804,9 +886,10 @@ describe("contacts read-through", () => {
 
     const page = await readQuoteRecord(SESSION, KEY, reply.id, true);
     expect(page.find(row => row.id === original.id)?.content).toBe("blue folder");
-    expect(page.find(row => row.id === reply.id)?.quote).toEqual({ sender: "Alex", text: "blue folder" });
+    const expected = { sender: "Alex", text: "blue folder", parent: { sender: "Sam", text: "earlier note" } };
+    expect(page.find(row => row.id === reply.id)?.quote).toEqual(expected);
     const cached = await readQuoteRecord(SESSION, KEY, reply.id, false);
-    expect(cached.find(row => row.id === reply.id)?.quote).toEqual({ sender: "Alex", text: "blue folder" });
+    expect(cached.find(row => row.id === reply.id)?.quote).toEqual(expected);
     expect(upstream.messageCalls()).toHaveLength(1);
   });
 

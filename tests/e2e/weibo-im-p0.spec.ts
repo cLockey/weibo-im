@@ -149,6 +149,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
     const groupOneItem = getConversationItem(page, true, "101");
     await expect(groupOneItem).toBeVisible();
+    await groupOneItem.click();
 
     const groupOneFirstMessage = getMessageItem(page, "1001");
     await expect(groupOneFirstMessage).toBeVisible();
@@ -188,6 +189,9 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    const initialRequest = page.waitForRequest("**/api/weibo/messages*id=101*");
+    await getConversationItem(page, true, "101").click();
+    await initialRequest;
 
     const groupTwoItem = getConversationItem(page, true, "202");
     await groupTwoItem.click();
@@ -249,6 +253,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
     const groupOneItem = getConversationItem(page, true, "101");
     await expect(groupOneItem).toBeVisible();
+    await groupOneItem.click();
     await expect(getMessageItem(page, "1001")).toBeVisible();
 
     await requestOlder(page);
@@ -304,6 +309,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
 
     await expect(getMessageItem(page, "1001")).toBeVisible();
 
@@ -336,6 +342,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
     const groupOneItem = getConversationItem(page, true, "101");
     await expect(groupOneItem).toBeVisible();
+    await groupOneItem.click();
 
     const groupOneMessage = getMessageItem(page, "1001");
     await expect(groupOneMessage).toBeVisible();
@@ -430,6 +437,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
 
     await expect(getMessageItem(page, "1001")).toBeVisible();
 
@@ -586,6 +594,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
 
     const firstMessage = getMessageItem(page, "5001");
     const secondMessage = getMessageItem(page, "5002");
@@ -616,6 +625,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
 
     const groupOneItem = getConversationItem(page, true, "101");
     await expect(groupOneItem).toBeVisible();
+    await groupOneItem.click();
 
     await expect(getMessageItem(page, "1001")).toBeVisible();
 
@@ -652,6 +662,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
       messagesMap: { "101": { ...SYNTHETIC_MESSAGES_GROUP_101, messages: [own] } },
     });
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
     const identity = page.getByTestId("account-identity");
     await expect(identity).toContainText("测试账号");
     const ownAvatar = getMessageItem(page, own.id).getByRole("img", { name: "测试账号" });
@@ -666,6 +677,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     }));
     const response = page.waitForResponse("**/api/weibo/profile");
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
     await response;
     await expect(getMessageItem(page, "1001")).toBeVisible();
     await expect(page.getByTestId("account-identity")).toContainText("我的微博");
@@ -709,6 +721,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
   test("UX-02: the offline banner appears only while the upstream is unreachable", async ({ page }, testInfo: TestInfo) => {
     await setupDeterministicMocks(page);
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
     await expect(getMessageItem(page, "1001")).toBeVisible();
     await expect(page.getByTestId("upstream-offline")).toHaveCount(0);
     const onlineBadge = page.getByText("在线", { exact: true });
@@ -732,6 +745,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
       newMessages: [],
     }));
     await page.reload();
+    await getConversationItem(page, true, "101").click();
 
     const banner = page.getByTestId("upstream-offline");
     await expect(banner).toBeVisible();
@@ -752,6 +766,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
 
     const body = getMessageBodyText(page, "8001");
     await expect(body).toBeVisible();
@@ -771,6 +786,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
 
     const notice = getMessageItem(page, "8002");
     // It is present at all: the render layer no longer drops a message for containing 粉丝群.
@@ -793,6 +809,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
 
     const mixed = getMessageItem(page, "8003");
     await expect(mixed).toBeVisible();
@@ -826,6 +843,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
     await expect(getMessageItem(page, "8004")).toBeVisible();
 
     // Every avatar that resolved to a source must have decoded; a still-loading one is a failure
@@ -908,12 +926,15 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
       } });
     });
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
     await expect(getMessageItem(page, "1001")).toBeVisible();
     await expect(page.getByTestId("session-prompt")).toContainText("登录已过期");
     await expect(page.getByTestId("upstream-offline")).toHaveCount(0);
     expired = false;
     await page.getByTestId("session-login").click();
     await expect(page.getByTestId("session-prompt")).toHaveCount(0);
+    await expect(getMessageItem(page, "1001")).toHaveCount(0);
+    await getConversationItem(page, true, "101").click();
     await expect(getMessageItem(page, "1001")).toBeVisible();
     await expect(page.getByTestId("upstream-offline")).toHaveCount(0);
   });
@@ -986,7 +1007,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     const copy = page.getByRole("button", { name: "复制诊断信息" });
     await copy.click();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(prefill);
+    expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, "\n")).toBe(prefill);
     await page.evaluate(() => {
       navigator.clipboard.writeText = async () => { throw new Error("Clipboard unavailable"); };
     });
@@ -1033,6 +1054,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
     await expect(getMessageItem(page, "8004")).toBeVisible();
 
     await getSearchToggle(page).click();
@@ -1071,6 +1093,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
       messagesMap: { "101": { ...RENDER_MESSAGES_GROUP_101, messages } },
     });
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
     const row = getMessageItem(page, "8112");
     const mention = row.getByRole("link", { name: "@读书小组长", exact: true });
     await expect(mention).toHaveAttribute("href", "https://weibo.com/n/" + encodeURIComponent("读书小组长"));
@@ -1100,6 +1123,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
     await expect(getMessageItem(page, "8004")).toBeVisible();
 
     await getSearchToggle(page).click();
@@ -1135,6 +1159,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
     await expect(getMessageItem(page, "8004")).toBeVisible();
 
     await page.keyboard.press("ControlOrMeta+f");
@@ -1194,6 +1219,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     });
 
     await page.goto("/");
+    await getConversationItem(page, true, "101").click();
     await expect(getMessageItem(page, "8004")).toBeVisible();
 
     await getSearchToggle(page).click();

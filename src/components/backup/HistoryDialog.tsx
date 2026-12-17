@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { usePrivacyMode } from "@/client/im/privacy";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +17,7 @@ export function HistoryDialog({
   close(): void;
   initial?: { key: string; id: string };
 }) {
+  const privacy = usePrivacyMode();
   const [threads, setThreads] = useState<{ key: string; name: string }[]>([]);
   const [thread, setThread] = useState(initial?.key || "");
   const [query, setQuery] = useState("");
@@ -58,6 +60,7 @@ export function HistoryDialog({
       abort.abort();
     };
   }, [account, thread, target, query, offset]);
+  const threadNames = new Map(threads.map((t, index) => [t.key, privacy ? `会话 ${index + 1}` : t.name]));
   return (
     <Dialog
       open
@@ -83,12 +86,14 @@ export function HistoryDialog({
           <option value="">所有已导入会话</option>
           {threads.map((t) => (
             <option key={t.key} value={t.key}>
-              {t.name}
+              {threadNames.get(t.key)}
             </option>
           ))}
         </select>
         <Input
           aria-label="搜索本地消息"
+          autoComplete="off"
+          className={privacy ? "[-webkit-text-security:disc]" : undefined}
           placeholder="搜索消息内容"
           maxLength={200}
           value={query}
@@ -114,7 +119,7 @@ export function HistoryDialog({
         {page?.items.map((m) => (
           <article key={m.key + "/" + m.id} className="rounded border p-3 text-sm">
             <header className="text-xs text-muted-foreground">
-              {threads.find((t) => t.key === m.key)?.name || m.key} · {m.sender} ·{" "}
+              {threadNames.get(m.key) || (privacy ? "会话" : m.key)} · {!privacy && `${m.sender} · `}
               {new Date(m.time * 1000).toLocaleString()}
               {m.recalled && " · 已撤回"}
             </header>

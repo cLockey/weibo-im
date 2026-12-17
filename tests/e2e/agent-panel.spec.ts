@@ -12,7 +12,7 @@ const AGENT_TIMEOUT = 30000;
 async function openPanel(page: Page): Promise<void> {
   await setupDeterministicMocks(page);
   await page.goto("/");
-  await expect(page.getByTestId("conversation-group-101")).toBeVisible();
+  await page.getByTestId("conversation-group-101").click();
   await page.getByTestId("agent-panel-toggle").click();
   await expect(page.getByTestId("agent-panel")).toBeVisible();
 }
@@ -136,7 +136,7 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     await expect(page.getByTestId("agent-session-list")).toContainText("回放验收", { timeout: 15000 });
 
     await page.reload();
-    await expect(page.getByTestId("conversation-group-101")).toBeVisible();
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("agent-panel")).toBeVisible();
 
     // The panel stays open. The transcript is replayed from the event stream.
@@ -391,6 +391,67 @@ test.describe("Agent sidebar acceptance with the fake ACP agent", () => {
     const restored = await panel.boundingBox();
     // Width is stored as a percentage, so it comes back to the same pixels at this viewport.
     expect(Math.abs((restored?.width ?? 0) - widenedWidth)).toBeLessThan(8);
+  });
+
+  test("detected Codex offers controls before a prompt and remembers manual model IDs", async ({ page }) => {
+    await page.route("**/api/agent/agents", route => route.fulfill({ json: { ok: true, agents: [
+      { id: "codex", name: "Codex", source: "detected", available: true },
+    ] } }));
+    await page.route("**/api/agent/agents/codex/options", route => route.fulfill({ json: { ok: true, configOptions: [
+      { id: "model", category: "model", name: "Model", type: "select", currentValue: "fast-1",
+        allowCustom: true, allowCustomEffort: true, provider: "sample", options: [{ value: "fast-1", name: "Fast" }] },
+      { id: "effort", name: "Effort", type: "select", currentValue: "high", options: [{ value: "high", name: "High" }] },
+    ] } }));
+    await openPanel(page);
+    await expect(page.getByTestId("agent-model-summary")).toContainText("fast-1 · 服务商 sample");
+    await expect(page.getByTestId("agent-draft-effort-select")).toBeVisible();
+    await page.getByRole("button", { name: "手填模型" }).click();
+    const id = page.getByRole("textbox", { name: "模型 ID" });
+    await id.fill("https://example.org");
+    await expect(page.getByRole("button", { name: "使用此模型" })).toBeDisabled();
+    await id.fill("vendor/custom-v1");
+    await page.getByRole("button", { name: "使用此模型" }).click();
+    const effort = page.getByTestId("agent-draft-effort-select");
+    await expect(effort).toContainText("跟随 Agent 默认");
+    await effort.click();
+    await expect(page.getByRole("option")).toHaveText(["跟随 Agent 默认", "低", "中", "高", "超高"]);
+    await page.getByRole("option", { name: "超高", exact: true }).click();
+    await page.reload();
+    await expect(page.getByTestId("agent-draft-model-select")).toContainText("vendor/custom-v1");
+    await expect(effort).toContainText("超高");
+    await page.route("**/api/agent/sessions", route => route.request().method() === "POST"
+      ? route.fulfill({ status: 422, json: { ok: false, error: { code: "MODEL_UNAVAILABLE", message: "测试拒绝" } } })
+      : route.fallback());
+    const request = page.waitForRequest(r => r.method() === "POST" && new URL(r.url()).pathname === "/api/agent/sessions");
+    await send(page, "test manual effort");
+    expect((await request).postDataJSON()).toMatchObject({ model: "vendor/custom-v1", customModel: true, effort: "xhigh" });
+    await expect(effort).toBeEnabled();
+    await chooseOption(page, "agent-draft-effort-select", "跟随 Agent 默认");
+    await expect(effort).toContainText("跟随 Agent 默认");
+    // Both menus have an identically named item during the closing animation.
+    await page.getByTestId("agent-draft-model-select").click();
+    await page.getByRole("listbox").filter({ hasText: "vendor/custom-v1" })
+      .getByRole("option", { name: "跟随 Agent 默认", exact: true }).click();
+    await expect(page.getByTestId("agent-draft-model-select")).toContainText("跟随 Agent 默认");
+    await effort.click();
+    await expect(page.getByRole("option")).toHaveText(["跟随 Agent 默认", "High"]);
+  });
+
+  test("keeps the manual model when an external adapter cannot restore its effort", async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("weibo-im:agent-model:v1:codex", JSON.stringify({
+      model: "vendor/custom-v1", customModel: true, effort: "high",
+    })));
+    await page.route("**/api/agent/agents", route => route.fulfill({ json: { ok: true, agents: [
+      { id: "codex", name: "Codex", source: "detected", available: true, configOptions: [
+        { id: "model", type: "select", currentValue: "fast-1", allowCustom: true, allowCustomEffort: false, options: [] },
+      ] },
+    ] } }));
+    await openPanel(page);
+    await page.getByTestId("agent-composer-input").fill("manual model");
+    await expect(page.getByTestId("agent-send")).toBeDisabled();
+    await page.getByRole("button", { name: "仅恢复默认强度" }).click();
+    await expect(page.getByTestId("agent-draft-model-select")).toContainText("vendor/custom-v1");
+    await expect(page.getByTestId("agent-send")).toBeEnabled();
   });
 
   test("AGT-07: the model switcher reaches the agent and the panel collapses", async ({ page }) => {

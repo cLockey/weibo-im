@@ -18,6 +18,7 @@ async function mockGroup(page: Page, initial: string, availableTypes = ["5", "6"
     await route.fulfill({ json: group });
   });
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const open = async () => {
     if (!await page.getByRole("dialog", { name: "群设置" }).isVisible()) {
       await page.getByRole("button", { name: "群设置", exact: true }).click();
@@ -46,6 +47,7 @@ test("saves receive types to Weibo and reloads a phone edit", async ({ page }) =
 
   group.setting = "5"; // A change made on the phone while the desktop panel is closed.
   await page.reload();
+  await page.getByTestId("conversation-group-101").click();
   await open();
   await expect(page.getByRole("checkbox", { name: "接收特别提醒" })).not.toBeChecked();
   await expect(page.getByRole("checkbox", { name: "接收红包通知" })).toBeChecked();
@@ -92,6 +94,7 @@ test("desktop-only reminders search the full roster and persist multiple members
     id: "101", accountId: SYNTHETIC_ACCOUNT_ID, members, truncated: false,
   } }));
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const open = () => page.getByRole("button", { name: "群设置", exact: true }).click();
   await open();
   await page.getByRole("radio", { name: "静音普通消息" }).check();
@@ -115,6 +118,7 @@ test("desktop-only reminders search the full roster and persist multiple members
   await input.fill("回归");
   await page.getByRole("button", { name: "保存", exact: true }).click();
   await page.reload();
+  await page.getByTestId("conversation-group-101").click();
   await open();
   await expect(page.getByText("成员98、成员117", { exact: true })).toBeVisible();
   await page.getByRole("radio", { name: "全部通知" }).check();

@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { Users } from "lucide-react";
+import { usePrivacyMode } from "@/client/im/privacy";
+import { UserRound, Users } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
@@ -90,6 +91,7 @@ export const WeiboAvatar = React.memo(function WeiboAvatar({
   verifiedType,
   className,
 }: WeiboAvatarProps) {
+  const privacy = usePrivacyMode();
   const proxySrc = getProxyUrl(src);
   const sizeClasses = SIZE_CLASSES[size];
   // Weibo's own vocabulary: 0 is a verified person, everything else is an organisation.
@@ -98,7 +100,7 @@ export const WeiboAvatar = React.memo(function WeiboAvatar({
   return (
     <Avatar className={cn(sizeClasses.root, "shadow-2xs", className)}>
       {proxySrc && (
-        <AvatarImage src={proxySrc} alt={name || "用户头像"} referrerPolicy="no-referrer" />
+        <AvatarImage src={proxySrc} alt={privacy ? "" : name || "用户头像"} referrerPolicy="no-referrer" />
       )}
 
       <AvatarFallback
@@ -110,10 +112,10 @@ export const WeiboAvatar = React.memo(function WeiboAvatar({
             : getFallbackTint(name)
         )}
       >
-        {isGroup ? <Users className="size-4" /> : getInitials(name, isGroup)}
+        {isGroup ? <Users className="size-4" /> : privacy ? <UserRound className="size-4" /> : getInitials(name, isGroup)}
       </AvatarFallback>
 
-      {verified && (
+      {!privacy && verified && (
         <span
           title={verifiedLabel}
           aria-label={verifiedLabel}

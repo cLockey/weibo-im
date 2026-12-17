@@ -9,6 +9,7 @@ import { setupDeterministicMocks } from "./helpers/mock-network";
 test("pasting a rendered PNG only resolves an exact WebIM image source and reports an unreadable original", async ({ page }) => {
   await setupDeterministicMocks(page);
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const composer = page.getByRole("form", { name: "撰写消息" });
   const editor = composer.getByRole("textbox");
   let requests = 0;
@@ -61,6 +62,7 @@ test("a recalled preview releases the other visible image bubbles", async ({ pag
       isRecalled: true, hasRecallArchive: false, recallNotice: "撤回了一条消息" }] : [],
   } }));
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   await page.getByTestId("message-9201").getByRole("img", { name: "消息图片" }).click();
   const viewer = page.getByRole("dialog", { name: "图片预览" });
   await expect(viewer).toBeVisible();
@@ -89,6 +91,7 @@ for (const format of animationFormats) {
       await route.fulfill({ contentType: "image/" + format, body: animationFixture(format) });
     });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     await page.getByTestId("message-9231").scrollIntoViewIfNeeded();
     const latest = page.getByTestId("message-9231").getByRole("img", { name: "消息图片" });
     await expect.poll(() => latest.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(64);
@@ -163,6 +166,7 @@ for (const format of animationFormats) {
       await route.fulfill({ json: { ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" } });
     });
     await page.goto("/");
+    await page.getByTestId("conversation-group-101").click();
     const composer = page.getByRole("form", { name: "撰写消息" });
     await composer.locator("input[accept]").setInputFiles({ name: "local." + format, mimeType: "image/" + format, buffer: bytes });
     await composer.getByRole("button", { name: "发送", exact: true }).click();

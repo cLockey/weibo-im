@@ -5,6 +5,7 @@ import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_MESSAGES_GROUP_101 } from "../fixtures/
 test("keeps the reply with its draft and clears only the automatic mention on cancel", async ({ page }) => {
   await setupDeterministicMocks(page);
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const editor = page.getByRole("textbox", { name: "消息内容" });
   await editor.fill("pending reply");
   const message = SYNTHETIC_MESSAGES_GROUP_101.messages.find(item => !item.isSelf)!;
@@ -30,6 +31,7 @@ test("renders reaction icons and counts under their own message with a text fall
     body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a94AAAAASUVORK5CYII=", "base64"),
   }));
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
   const reactions = page.getByTestId("message-" + message.id).getByRole("list", { name: "表情回应" });
   await expect(reactions.getByRole("listitem", { name: "good × 2" }).getByAltText("good")).toBeVisible();
   await expect(reactions.getByRole("listitem", { name: "Future reaction × 3" })).toHaveText("Future reaction3");

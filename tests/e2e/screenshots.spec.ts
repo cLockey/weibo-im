@@ -142,7 +142,7 @@ test.describe("sidebar screenshots", () => {
 
     // 12. The panel stays open across a reload; the session is replayed.
     await page.reload();
-    await expect(page.getByTestId("conversation-group-101")).toBeVisible();
+    await page.getByTestId("conversation-group-101").click();
     await expect(page.getByTestId("agent-panel")).toBeVisible();
     const replayed = page.getByTestId("agent-session-list").getByText("线下活动");
     await expect(replayed).toBeVisible({ timeout: 15000 });

@@ -110,7 +110,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(14);
+    expect(latestSchemaVersion()).toBe(16);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -594,6 +594,24 @@ describe("local search", () => {
 });
 
 describe("agent session index", () => {
+  it("upgrades version 15 without attaching a feed to older chat sessions", () => {
+    const db = getDatabase();
+    db.exec(`alter table agent_sessions drop column feed_scope;
+      insert into agent_sessions (id,agent_id,acp_session_id,cwd,created_at,updated_at)
+        values ('old','claude','acp-1','.',100,100);
+      update schema_version set version=15;`);
+    storeGlobals().migrationVersion = 15;
+    const chat = getAgentSession("old")!;
+    expect(chat.id).toBe("old");
+    expect(chat).not.toHaveProperty("feed");
+    const feed = { accountId: "uid:123", groupId: "special" };
+    insertAgentSession({ ...chat, id: "new", feed });
+    expect(getAgentSession("new")?.feed).toEqual(feed);
+    const updated = { accountId: feed.accountId, authorIds: ["11", "22"] };
+    updateAgentSession("new", { feed: updated });
+    expect(getAgentSession("new")?.feed).toEqual(updated);
+  });
+
   it("round-trips the camelCase record through the snake_case columns", () => {
     insertAgentSession({
       id: "session-1",

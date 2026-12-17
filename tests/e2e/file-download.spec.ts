@@ -122,6 +122,7 @@ test("file download persists, opens in the file manager, and recovers from stale
   });
 
   await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
 
   const row = page.getByTestId("message-9201");
   const file = row.locator('[data-slot="message-file"]');
@@ -143,6 +144,7 @@ test("file download persists, opens in the file manager, and recovers from stale
   // A fresh renderer (conversation remount/app restart) recovers the durable record without a
   // second download, including the real collision-resolved filename.
   await page.reload();
+  await page.getByTestId("conversation-group-101").click();
   const restoredFile = page.getByTestId("message-9201").locator('[data-slot="message-file"]');
   const restoredAction = restoredFile.locator('[data-slot="message-file-download"]');
   await expect(restoredAction).toContainText("打开");

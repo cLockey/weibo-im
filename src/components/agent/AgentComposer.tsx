@@ -1,6 +1,8 @@
 "use client";
 
 import { useId, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { usePrivacyMode } from "@/client/im/privacy";
+import { WeiboAvatar } from "@/components/im/WeiboAvatar";
 import { getContactConversationKey } from "@/domain/im/conversation";
 import type { WeiboContact } from "@/types/im";
 import type { ConversationReference } from "@/types/agent";
@@ -9,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 
 interface AgentComposerProps {
+  feedPicker?: ReactNode;
   draft: string;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   contacts: WeiboContact[];
@@ -26,6 +29,7 @@ interface AgentComposerProps {
 }
 
 export function AgentComposer({
+  feedPicker,
   draft,
   inputRef,
   contacts,
@@ -41,6 +45,7 @@ export function AgentComposer({
   onSend,
   onCancel,
 }: AgentComposerProps) {
+  const privacy = usePrivacyMode();
   const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
   const [highlight, setHighlight] = useState(0);
   const listId = useId();
@@ -51,6 +56,7 @@ export function AgentComposer({
   }) : [];
 
   function findMention(input: HTMLTextAreaElement) {
+    if (feedPicker) return;
     const end = input.selectionStart;
     const match = input.value.slice(0, end).match(/\$([^\s$]*)$/u);
     setMention(match && input.selectionEnd === end ? { start: end - match[0].length, end, query: match[1] } : null);
@@ -109,20 +115,29 @@ export function AgentComposer({
               <button key={getContactConversationKey(contact)} type="button" role="option" id={`${listId}-${index}`}
                 aria-selected={highlight === index} onMouseDown={event => event.preventDefault()}
                 onClick={() => addContact(contact)} className="block w-full truncate rounded px-2 py-1.5 text-left text-sm hover:bg-accent aria-selected:bg-accent">
-                {contact.user.name || contact.user.screen_name || contact.user.id}
+                {privacy ? (
+                  <span className="flex items-center gap-2">
+                    <WeiboAvatar src={contact.user.avatar_large || contact.user.profile_image_url} name="群聊" size="xs" isGroup />
+                    群聊 {index + 1}
+                  </span>
+                ) : contact.user.name || contact.user.screen_name || contact.user.id}
               </button>
             ))}
             {!matches.length && <p role="status" className="px-2 py-1.5 text-xs text-muted-foreground">没有匹配的其他群聊</p>}
           </div>
         )}
         <div data-testid="agent-scope" className="flex flex-wrap gap-1 px-2 empty:hidden [&:not(:empty)]:pt-2">
-          {references.map(ref => (
-            <button key={ref.key} type="button" disabled={creating} title={`移除 ${ref.name ?? ref.key}`}
-              aria-label={`移除 ${ref.name ?? ref.key}`} onClick={() => onReferencesChange(references.filter(item => item.key !== ref.key))}
-              className="inline-flex max-w-full items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-xs text-secondary-foreground hover:bg-muted">
-              <MessagesSquare className="size-3 shrink-0" /><span className="truncate">{ref.name ?? ref.key}</span><X className="size-3 shrink-0" />
-            </button>
-          ))}
+          {feedPicker}
+          {references.map((ref, index) => {
+            const label = privacy ? `${ref.key.startsWith("group:") ? "群聊" : "私信"} ${index + 1}` : ref.name ?? ref.key;
+            return (
+              <button key={ref.key} type="button" disabled={creating} title={`移除 ${label}`}
+                aria-label={`移除 ${label}`} onClick={() => onReferencesChange(references.filter(item => item.key !== ref.key))}
+                className="inline-flex max-w-full items-center gap-1 rounded-md bg-secondary px-1.5 py-0.5 text-xs text-secondary-foreground hover:bg-muted">
+                <MessagesSquare className="size-3 shrink-0" /><span className="truncate">{label}</span><X className="size-3 shrink-0" />
+              </button>
+            );
+          })}
         </div>
         <textarea
           ref={inputRef}
@@ -131,7 +146,7 @@ export function AgentComposer({
           readOnly={creating}
           aria-label="向 Agent 提问"
           data-testid="agent-composer-input"
-          placeholder="提个问题，输入 $ 添加群聊…"
+          placeholder={feedPicker ? "询问所选范围内的微博…" : "提个问题，输入 $ 添加群聊…"}
           aria-controls={mention ? listId : undefined}
           aria-activedescendant={mention && matches[highlight] ? `${listId}-${highlight}` : undefined}
           onBlur={() => setMention(null)}
