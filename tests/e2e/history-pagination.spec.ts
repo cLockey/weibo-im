@@ -33,6 +33,21 @@ function messagePage(
   };
 }
 
+function openingHistory(initial: ReturnType<typeof messagePage>, unreadCount: number) {
+  // A stale inbox preview would make newer rows count as additional arrivals on open.
+  const latest = initial.messages.at(-1);
+  if (!latest) throw new Error("Expected a nonempty first page of history");
+  return {
+    contactsResponse: {
+      ...SYNTHETIC_CONTACTS_RESPONSE,
+      contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact =>
+        contact.user.id === "101" ? { ...contact, message: latest, unread_count: unreadCount } : contact
+      ),
+    },
+    messagesMap: { "101": initial },
+  };
+}
+
 function stream(page: Page) {
   return page.getByRole("log");
 }
@@ -115,7 +130,7 @@ async function wheelToHistoryThreshold(page: Page) {
 test.describe("automatic older-message pagination", () => {
   test("prefetches before reaching the top and keeps filling after a short page", async ({ page }) => {
     const calls: string[] = [];
-    await setupDeterministicMocks(page, { messagesMap: { "101": messagePage(1001, 64, true, "1001") } });
+    await setupDeterministicMocks(page, openingHistory(messagePage(1001, 64, true, "1001"), 3));
     await page.route("**/api/weibo/messages*", async route => {
       const cursor = new URL(route.request().url()).searchParams.get("maxMid");
       if (!cursor || cursor === "0") return route.fallback();
@@ -260,12 +275,6 @@ test.describe("automatic older-message pagination", () => {
       message.content = message.text;
     }
     const older = messagePage(984, 17, false, null);
-    const contactsResponse = {
-      ...SYNTHETIC_CONTACTS_RESPONSE,
-      contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact =>
-        contact.user.id === "101" ? { ...contact, unread_count: 0 } : contact
-      ),
-    };
     let historyRequests = 0;
     let releaseHistory: () => void = () => {};
     const historyReleased = new Promise<void>((resolve) => { releaseHistory = resolve; });
@@ -273,10 +282,7 @@ test.describe("automatic older-message pagination", () => {
     await page.addInitScript(() => {
       window.sessionStorage.setItem("weibo-im:history-scroll-diagnostic", "1");
     });
-    await setupDeterministicMocks(page, {
-      contactsResponse,
-      messagesMap: { "101": initial },
-    });
+    await setupDeterministicMocks(page, openingHistory(initial, 0));
     await page.route("**/api/weibo/messages*", async (route, request) => {
       const url = new URL(request.url());
       if (url.searchParams.get("id") !== "101" || url.searchParams.get("maxMid") !== "1001") {
@@ -532,8 +538,8 @@ test.describe("automatic older-message pagination", () => {
     let releaseImages: () => void = () => {};
     const imagesReleased = new Promise<void>((resolve) => { releaseImages = resolve; });
 
-    await setupDeterministicMocks(page, { messagesMap: { "101": initial } });
-    await page.route("**/api/avatar*", async (route, request) => {
+    await setupDeterministicMocks(page, openingHistory(initial, 3));
+    await page.route("**/api/message-image?*", async (route, request) => {
       const target = new URL(request.url()).searchParams.get("url") ?? "";
       if (!target.includes("history-delayed-")) {
         await route.fallback();
@@ -782,12 +788,7 @@ for (const navigation of ["unread", "search"] as const) {
     let release: () => void = () => {};
     let requested = false;
     const ready = new Promise<void>(resolve => { release = resolve; });
-    await setupDeterministicMocks(page, {
-      contactsResponse: { ...SYNTHETIC_CONTACTS_RESPONSE,
-        contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact =>
-          contact.user.id === "101" ? { ...contact, unread_count: 32 } : contact) },
-      messagesMap: { "101": messagePage(1001, 64, true, "1001") },
-    });
+    await setupDeterministicMocks(page, openingHistory(messagePage(1001, 64, true, "1001"), 32));
     await page.route("**/api/weibo/messages*", async (route, request) => {
       if (new URL(request.url()).searchParams.get("maxMid") !== "1001") return route.fallback();
       requested = true;

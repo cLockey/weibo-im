@@ -86,6 +86,12 @@ const DENSITY_GROUP_101 = {
   nextCursor: null,
 };
 
+const readContact = {
+  ...SYNTHETIC_CONTACT_GROUP_101,
+  message: DENSITY_GROUP_101.messages.at(-1)!,
+  unread_count: 0,
+};
+
 function getMessageItem(page: Page, messageId: string) {
   return page.getByTestId("message-" + messageId);
 }
@@ -107,7 +113,7 @@ async function openDenseConversation(page: Page) {
     contactsResponse: {
       ...SYNTHETIC_CONTACTS_RESPONSE,
       contacts: [
-        { ...SYNTHETIC_CONTACT_GROUP_101, unread_count: 0 },
+        readContact,
         ...SYNTHETIC_CONTACTS_RESPONSE.contacts.slice(1),
       ],
     },
@@ -231,14 +237,14 @@ test.describe("S-43 dense message stream", () => {
       contactsResponse: {
         ...SYNTHETIC_CONTACTS_RESPONSE,
         contacts: [
-          { ...SYNTHETIC_CONTACT_GROUP_101, unread_count: 0 },
+          readContact,
           ...SYNTHETIC_CONTACTS_RESPONSE.contacts.slice(1),
         ],
       },
     });
 
     // Held back after the mocks are installed, so this route wins for the attachment only.
-    await page.route("**/api/avatar*", async (route, requestItem) => {
+    await page.route("**/api/message-image?*", async (route, requestItem) => {
       const target = new URL(requestItem.url()).searchParams.get("url") ?? "";
       if (!target.includes("density-sample")) {
         await route.fallback();

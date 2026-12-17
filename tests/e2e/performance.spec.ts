@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { setupDeterministicMocks } from "./helpers/mock-network";
-import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_UPSTREAM_OK } from "../fixtures/synthetic-data";
+import { SYNTHETIC_ACCOUNT_ID, SYNTHETIC_CONTACTS_RESPONSE, SYNTHETIC_UPSTREAM_OK } from "../fixtures/synthetic-data";
 
 const MESSAGE_COUNT = 10_000;
 const MAX_MOUNTED_MESSAGE_ROWS = 240;
@@ -48,9 +48,15 @@ test("PERF-01: 10k loaded messages keep DOM, search results, and images bounded"
   const messages = longHistory();
   let imageRequests = 0;
   page.on("request", (request) => {
-    if (request.url().includes("/api/avatar?")) imageRequests += 1;
+    if (/\/api\/(?:avatar|message-image)\?/.test(request.url())) imageRequests += 1;
   });
   await setupDeterministicMocks(page, {
+    contactsResponse: {
+      ...SYNTHETIC_CONTACTS_RESPONSE,
+      contacts: SYNTHETIC_CONTACTS_RESPONSE.contacts.map(contact => contact.user.id === "101"
+        ? { ...contact, message: messages.at(-1), unread_count: 0 }
+        : contact),
+    },
     messagesMap: {
       "101": {
         ok: true,
