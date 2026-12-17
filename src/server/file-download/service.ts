@@ -257,6 +257,18 @@ export function downloadDirectory(): string {
     path.join(homedir(), "Downloads");
 }
 
+/** Keeps files saved by older builds discoverable after Windows Downloads is redirected. */
+export function downloadDirectoriesForLookup(directory = downloadDirectory()): string[] {
+  const directories = [directory];
+  if (process.env.WEIBO_IM_DOWNLOAD_DIR?.trim()) return directories;
+
+  const legacyDirectory = path.join(homedir(), "Downloads");
+  if (!directories.some((candidate) => path.resolve(candidate) === path.resolve(legacyDirectory))) {
+    directories.push(legacyDirectory);
+  }
+  return directories;
+}
+
 export function backupDownloadDirectory(): string {
   return process.env.WEIBO_IM_DOWNLOAD_DIR?.trim() || process.env.WEIBO_DESKTOP_DOWNLOAD_DIR?.trim() || downloadDirectory();
 }

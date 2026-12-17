@@ -9,7 +9,12 @@ import {
 } from "@/server/store";
 import { InvalidParamsError, WeiboApiError } from "@/server/weibo/errors";
 import { validateFileUrl } from "./validator";
-import { downloadDirectory, downloadFile, saveDownloadedFile } from "./service";
+import {
+  downloadDirectoriesForLookup,
+  downloadDirectory,
+  downloadFile,
+  saveDownloadedFile,
+} from "./service";
 
 export interface DownloadIdentity {
   accountId?: string;
@@ -83,7 +88,10 @@ export async function findValidDownload(
   const record = getDownloadedFile(identity.messageId, identity.attachmentUrl);
   if (!record) return null;
 
-  let valid = isExpectedDownloadPath(record, directory);
+  const searchDirectories = path.resolve(directory) === path.resolve(downloadDirectory())
+    ? downloadDirectoriesForLookup(directory)
+    : [directory];
+  let valid = searchDirectories.some((candidate) => isExpectedDownloadPath(record, candidate));
   if (valid) {
     try {
       const metadata = await lstat(record.localPath);

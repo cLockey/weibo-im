@@ -1,18 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { NextRequest } from "next/server";
 import { GET as metadataRoute, POST as saveRoute } from "@/app/api/file/route";
 import {
   fileManagerCommand,
+  findValidDownload,
   revealRecordedAttachment,
   runFileManager,
 } from "@/server/file-download/download-records";
-import { downloadDirectory, MAX_FILE_BYTES, safeFilename } from "@/server/file-download/service";
+import {
+  downloadDirectoriesForLookup,
+  downloadDirectory,
+  MAX_FILE_BYTES,
+  safeFilename,
+} from "@/server/file-download/service";
 import { validateFileRedirectUrl, validateFileUrl } from "@/server/file-download/validator";
-import { resetStoreForTests } from "@/server/store";
+import { resetStoreForTests, upsertDownloadedFile } from "@/server/store";
 
 const attachment = "https://upload.api.weibo.com/2/mss/msget?fid=known_file_42&source=209678993";
 const temporaryDirectories: string[] = [];
@@ -67,6 +73,36 @@ describe("file attachment download boundary", () => {
 
     vi.stubEnv("WEIBO_IM_DOWNLOAD_DIR", "D:\\自定义附件");
     expect(downloadDirectory()).toBe("D:\\自定义附件");
+  });
+
+  it("keeps prior attachment downloads discoverable after Windows redirects Downloads", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "weibo-im-download-home-"));
+    temporaryDirectories.push(home);
+    const legacyDirectory = path.join(home, "Downloads");
+    const desktopDirectory = path.join(home, "系统下载");
+    mkdirSync(legacyDirectory);
+    mkdirSync(desktopDirectory);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("WEIBO_IM_DOWNLOAD_DIR", "");
+    vi.stubEnv("WEIBO_DESKTOP_DOWNLOAD_DIR", desktopDirectory);
+    const filename = "previously-saved.pdf";
+    const localPath = path.join(legacyDirectory, filename);
+    const contents = "legacy attachment";
+    writeFileSync(localPath, contents);
+    upsertDownloadedFile({
+      messageId: "9201",
+      attachmentUrl: attachment,
+      localPath,
+      filename,
+      byteLength: Buffer.byteLength(contents),
+      contentType: "application/pdf",
+      savedAt: Date.now(),
+    });
+
+    expect(downloadDirectoriesForLookup()).toEqual([desktopDirectory, legacyDirectory]);
+    await expect(findValidDownload({ messageId: "9201", attachmentUrl: attachment }))
+      .resolves.toMatchObject({ localPath, filename });
   });
 
   it("accepts only the authenticated attachment endpoint and its public Sina CDN redirect", () => {

@@ -10,7 +10,10 @@ import {
 } from "@/domain/im/message-content";
 import { originalImageSource, parsePictureInfos } from "@/domain/im/message-image";
 import { resolveMessageImage, weiboFileUrl } from "@/domain/im/message";
-import { downloadDirectory, downloadFile } from "@/server/file-download/service";
+import {
+  downloadDirectoriesForLookup,
+  downloadFile,
+} from "@/server/file-download/service";
 import { proxyMessageImage } from "@/server/image-proxy/message-image";
 import { localPublicImage } from "@/server/image-proxy/service";
 import type { ServerSession } from "@/server/weibo/session";
@@ -57,11 +60,11 @@ export function mediaSegments(record: ChatRecord) {
 type Media = Exclude<MessageContentSegment, { kind: "text" }> & { pictureId?: string };
 type Bytes = { bytes: Uint8Array; name: string; mime: string; quality: "original" | "thumbnail" };
 
-async function localFile(name: string, expectedSize?: number) {
+async function localFileAt(name: string, expectedSize: number | undefined, directory: string) {
   if (!name || name !== path.basename(name) || /[/\\:\x00]/.test(name) || name === "..") return;
   let file;
   try {
-    const filename = path.join(/* turbopackIgnore: true */ downloadDirectory(), name);
+    const filename = path.join(/* turbopackIgnore: true */ directory, name);
     const expected = await lstat(filename, { bigint: true });
     if (!expected.isFile()) return;
     file = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -87,6 +90,13 @@ async function localFile(name: string, expectedSize?: number) {
     return;
   } finally {
     await file?.close();
+  }
+}
+
+async function localFile(name: string, expectedSize?: number, directories = downloadDirectoriesForLookup()) {
+  for (const directory of directories) {
+    const bytes = await localFileAt(name, expectedSize, directory);
+    if (bytes) return bytes;
   }
 }
 
@@ -185,8 +195,12 @@ export async function readMedia(
        where message_id=? and attachment_url=? and account_id=?`,
     )
     .get(record.id, url, session.accountId);
-  if (existing && existing.local_path === path.join(downloadDirectory(), String(existing.filename))) {
-    const bytes = await localFile(String(existing.filename), Number(existing.byte_length));
+  const existingFilename = String(existing?.filename ?? "");
+  const existingPath = String(existing?.local_path ?? "");
+  const existingDirectory = existing && downloadDirectoriesForLookup().find((directory) =>
+    path.resolve(existingPath) === path.join(path.resolve(directory), existingFilename));
+  if (existing && existingDirectory) {
+    const bytes = await localFile(existingFilename, Number(existing.byte_length), [existingDirectory]);
     if (bytes)
       return {
         bytes,
