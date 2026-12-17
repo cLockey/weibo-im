@@ -13,6 +13,7 @@ import { weiboFileUrl } from "@/domain/im/message";
 import { originalImageSource, type MessageImageSource } from "@/domain/im/message-image";
 import { MessageImageAccount, MessageImagesVisible, messageImageUrl } from "@/client/im/message-image";
 import { DownloadScope, observeDownload, startDownload } from "@/client/im/attachment-download";
+import { isDesktopApp } from "@/client/desktop/login";
 import { useVisibleImage } from "@/client/im/useVisibleImage";
 import { MessageVideo } from "./MessageVideo";
 import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES } from "@/domain/im/file-download";
@@ -95,6 +96,16 @@ function downloadFailureHint(payload: unknown): string {
   const message = downloadErrorMessage(payload);
   // Some codes cover several causes. Only match known variants and render local copy.
   switch (downloadErrorCode(payload)) {
+    case "FILE_DIALOG_ERROR":
+      return "\u65e0\u6cd5\u6253\u5f00\u53e6\u5b58\u4e3a\u7a97\u53e3\uff0c\u8bf7\u91cd\u8bd5";
+    case "FILE_TARGET_CHANGED":
+      return "\u4fdd\u5b58\u4f4d\u7f6e\u6216\u6587\u4ef6\u5df2\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9";
+    case "FILE_RECOVERY":
+      return "\u672a\u80fd\u66ff\u6362\uff0c\u8bf7\u5728\u6240\u9009\u76ee\u5f55\u7684 Weibo-Recovery- \u6587\u4ef6\u5939\u4e2d\u67e5\u627e previous \u6587\u4ef6";
+    case "FILE_TARGET_ERROR":
+      return "\u5199\u5165\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u6240\u9009\u4f4d\u7f6e\u7684\u6587\u4ef6\u3001\u6743\u9650\u548c\u5269\u4f59\u7a7a\u95f4\u540e\u91cd\u8bd5";
+    case "FILE_TARGET_RECORD_ERROR":
+      return "\u65e0\u6cd5\u4fdd\u5b58\u4e0b\u8f7d\u8bb0\u5f55\uff0c\u8bf7\u68c0\u67e5\u6240\u9009\u6587\u4ef6\u540e\u91cd\u8bd5";
     case "UPSTREAM_TIMEOUT":
       return "\u4e0b\u8f7d\u8d85\u65f6\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5";
     case "UPSTREAM_ERROR":
@@ -125,6 +136,7 @@ function downloadFailureHint(payload: unknown): string {
     case "FILE_RECORD_ERROR":
       return "\u65e0\u6cd5\u4fdd\u5b58\u4e0b\u8f7d\u8bb0\u5f55\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u540e\u91cd\u8bd5";
     default:
+      if (isDesktopApp()) return "\u65e0\u6cd5\u786e\u8ba4\u662f\u5426\u5df2\u4fdd\u5b58\uff0c\u8bf7\u68c0\u67e5\u6240\u9009\u4f4d\u7f6e\u540e\u91cd\u8bd5";
       return "\u65e0\u6cd5\u786e\u8ba4\u662f\u5426\u5df2\u4fdd\u5b58\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u540e\u91cd\u8bd5";
   }
 }
@@ -137,6 +149,7 @@ function formatFileSize(byteLength: number): string {
 
 interface FileResponsePayload {
   file?: {
+    selected?: boolean;
     byteLength?: number | null;
     filename?: string;
   };
@@ -145,13 +158,14 @@ interface FileResponsePayload {
   } | null;
 }
 
-function fileDetails(payload: unknown): { byteLength: number | null; filename: string } | null {
+function fileDetails(payload: unknown) {
   if (!payload || typeof payload !== "object" || !("file" in payload)) return null;
   const file = (payload as FileResponsePayload).file;
   if (!file || typeof file.filename !== "string" || file.filename.length === 0) return null;
   return {
     byteLength: typeof file.byteLength === "number" ? file.byteLength : null,
     filename: file.filename,
+    selected: file.selected === true,
   };
 }
 
@@ -160,21 +174,24 @@ function isSavedDownload(payload: unknown): boolean {
   return (payload as FileResponsePayload).download?.status === "saved";
 }
 
-async function downloadFile(messageId: string, url: string) {
+async function downloadFile(messageId: string, url: string, suggestedName: string) {
   const response = await fetch("/api/file", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "download", messageId, url }),
+    body: JSON.stringify(isDesktopApp()
+      ? { action: "saveAs", messageId, url, suggestedName }
+      : { action: "download", messageId, url }),
   }).catch(() => null);
   if (!response) throw new Error(downloadFailureHint(null));
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) throw new Error(downloadFailureHint(payload));
+  if ((payload as FileResponsePayload | null)?.download?.status === "cancelled") return null;
   const saved = fileDetails(payload);
   if (!saved || saved.byteLength === null || saved.byteLength <= 0) {
     throw new Error(downloadFailureHint(null));
   }
-  return { filename: saved.filename, byteLength: saved.byteLength };
+  return { ...saved, byteLength: saved.byteLength };
 }
 
 function FileSegment({
@@ -191,7 +208,7 @@ function FileSegment({
   const [state, setState] = React.useState<"idle" | "downloading" | "saved" | "opening">("idle");
   const [error, setError] = React.useState("");
   const [metadataState, setMetadataState] = React.useState<"loading" | "ready" | "failed">("loading");
-  const [details, setDetails] = React.useState<{ byteLength: number | null; filename: string } | null>(null);
+  const [details, setDetails] = React.useState<NonNullable<FileResponsePayload["file"]> | null>(null);
   const stateRef = React.useRef(state);
   const busyRef = React.useRef(false);
   const requestRevisionRef = React.useRef(0);
@@ -205,6 +222,7 @@ function FileSegment({
     ++requestRevisionRef.current;
     busyRef.current = update.state === "downloading";
     setError(update.state === "failed" ? update.error : "");
+    if (update.state === "idle") setMetadataState(current => current === "loading" ? "ready" : current);
     if (update.state === "saved") {
       setDetails(update.file);
       setMetadataState("ready");
@@ -275,7 +293,7 @@ function FileSegment({
 
   function saveFile() {
     if (busyRef.current) return;
-    void startDownload(downloadKey, () => downloadFile(messageId, url));
+    void startDownload(downloadKey, () => downloadFile(messageId, url, details?.filename || (compact ? "video.mp4" : label)));
   }
 
   async function openFile() {
@@ -319,7 +337,7 @@ function FileSegment({
     : state === "opening"
       ? "正在系统文件管理器中定位…"
       : state === "saved"
-        ? `已保存到下载文件夹 · ${formatFileSize(details?.byteLength || 0)}`
+        ? `${details?.selected ? "\u5df2\u4fdd\u5b58" : "已保存到下载文件夹"} · ${formatFileSize(details?.byteLength || 0)}`
         : metadataState === "loading"
           ? "正在读取文件信息…"
           : metadataState === "failed"
@@ -329,7 +347,8 @@ function FileSegment({
               : formatFileSize(details.byteLength));
   const filename = details?.filename || label;
   if (compact) {
-    const actionLabel = state === "saved" ? "在访达中显示视频" : "下载视频";
+    const actionLabel = state !== "saved" ? "下载视频" : details?.selected
+      ? `\u5728\u6587\u4ef6\u7ba1\u7406\u5668\u4e2d\u663e\u793a ${filename}` : "在访达中显示视频";
     return <>
       {error && <span role="alert" className="max-w-56 text-xs">{error}</span>}
       <button type="button" aria-label={actionLabel} title={actionLabel}

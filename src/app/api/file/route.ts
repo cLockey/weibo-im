@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import {
+  downloadAs,
   downloadRecordedAttachment,
   findValidDownload,
   revealRecordedAttachment,
@@ -9,7 +10,7 @@ import {
 import { inspectFile } from "@/server/file-download/service";
 import { openOriginalImage, saveOriginalImage } from "@/server/file-download/save-image";
 import { getServerSession } from "@/server/weibo/session";
-import { InvalidParamsError } from "@/server/weibo/errors";
+import { InvalidParamsError, SessionMissingError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import { messageImageSession, parseImageSource, resolveServerImage } from "@/server/image-proxy/message-image";
 
@@ -122,9 +123,20 @@ export async function POST(request: NextRequest) {
     if (typeof messageId !== "string" || messageId.length === 0) {
       throw new InvalidParamsError("Missing messageId field");
     }
-    if (action !== "download" && action !== "reveal") throw new InvalidParamsError("Unknown file action");
+    if (action !== "download" && action !== "saveAs" && action !== "reveal") throw new InvalidParamsError("Unknown file action");
     const session = getServerSession();
     const identity: DownloadIdentity = { messageId, attachmentUrl: targetUrl, accountId: session?.accountId };
+    if (action === "saveAs" || (action === "download" && process.env.WEIBO_DESKTOP_PARENT_PID)) {
+      const { suggestedName } = body as { suggestedName?: unknown };
+      const cookie = () => {
+        const current = getServerSession();
+        if (!current || current.accountId !== identity.accountId) throw new SessionMissingError();
+        return current.cookie;
+      };
+      const file = await downloadAs(identity, typeof suggestedName === "string" ? suggestedName : "attachment", cookie);
+      if (!file) return jsonResponse({ ok: true, download: { status: "cancelled" } });
+      return jsonResponse({ ok: true, file, download: { status: "saved" } });
+    }
     const file = action === "reveal"
       ? await revealRecordedAttachment(identity)
       : toDownloadedAttachment(await downloadRecordedAttachment(

@@ -1,4 +1,5 @@
 import { lstatSync, type BigIntStats } from "node:fs";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { fileIdentity } from "@/server/file-download/file-identity";
 import { getDatabase, resolveDatabasePath, runInTransaction } from "./db";
@@ -17,6 +18,22 @@ export type DownloadedFileRecord = {
 };
 
 export type NewDownload = DownloadedFileRecord & { operationId: string; fileIdentity: string };
+
+export function isSelectedDownload(record: DownloadedFileRecord): boolean {
+  return !!record.operationId?.startsWith("save-as:") && !!record.fileIdentity &&
+    path.isAbsolute(record.localPath) && path.basename(record.localPath) === record.filename;
+}
+
+// Retire path-only legacy rows as well as any previous owner of the replaced file.
+export function replaceDownloadedFile(target: string, identity: string, publish: () => void): void {
+  runInTransaction(() => {
+    const db = getDatabase();
+    db.prepare("delete from pending_downloads where file_identity = ?").run(identity);
+    db.prepare("delete from downloaded_files where file_identity = ? or local_path = ?").run(identity, target);
+    // A failed exclusive link must roll back both the download and its backup owner.
+    publish();
+  });
+}
 
 function readPublished(
   db: DatabaseSync, messageId: string, attachmentUrl: string, owner?: string
@@ -97,7 +114,7 @@ export function getDownloadedFile(
   return matchesRegistration(record, true) ? record : null;
 }
 
-export function stageDownload(record: NewDownload): void {
+export function stageDownload(record: NewDownload, superseded?: DownloadedFileRecord | null): void {
   runInTransaction(() => {
     const db = getDatabase();
     // Take the write lock before inspecting the previous registration. Supersede
@@ -108,6 +125,11 @@ export function stageDownload(record: NewDownload): void {
       on conflict (message_id, attachment_url) do update set
         operation_id=excluded.operation_id, file_identity=excluded.file_identity, local_path=excluded.local_path
     `).run(record.messageId, record.attachmentUrl, record.operationId, record.fileIdentity, record.localPath);
+    // An explicit Save As can supersede only the exact registration seen
+    // before the transfer, never a more recent success.
+    if (superseded && superseded.messageId === record.messageId && superseded.attachmentUrl === record.attachmentUrl) {
+      deleteDownloadedFile(superseded);
+    }
     const existing = readPublished(db, record.messageId, record.attachmentUrl);
     if (existing) {
       if (matchesRegistration(existing)) throw new Error("Another download already succeeded");

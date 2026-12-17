@@ -11,7 +11,7 @@ import {
 import { originalImageSource, parsePictureInfos } from "@/domain/im/message-image";
 import { resolveMessageImage, weiboFileUrl } from "@/domain/im/message";
 import { downloadDirectory, downloadFile } from "@/server/file-download/service";
-import { getDownloadedFile, matchesDownloadFile, type DownloadedFileRecord } from "@/server/store/downloads";
+import { getDownloadedFile, isSelectedDownload, matchesDownloadFile, type DownloadedFileRecord } from "@/server/store/downloads";
 import { proxyMessageImage } from "@/server/image-proxy/message-image";
 import { localPublicImage } from "@/server/image-proxy/service";
 import type { ServerSession } from "@/server/weibo/session";
@@ -142,10 +142,12 @@ export function mediaIdentity(thread: string, message: string, media: Media) {
 type Bytes = { bytes: Uint8Array; name: string; mime: string; quality: "original" | "thumbnail" };
 
 async function localFile(name: string, download?: DownloadedFileRecord) {
-  if (!name || name !== path.basename(name) || /[/\\:\x00]/.test(name) || name === "..") return;
+  const selected = download && isSelectedDownload(download);
+  if (!selected && (!name || name !== path.basename(name) || /[/\\:\x00]/.test(name) || name === "..")) return;
   let file;
   try {
-    const filename = path.join(/* turbopackIgnore: true */ downloadDirectory(), name);
+    const filename = selected
+      ? download.localPath : path.join(/* turbopackIgnore: true */ downloadDirectory(), name);
     const expected = await lstat(filename, { bigint: true });
     if (download?.operationId && !matchesDownloadFile(download, expected)) return;
     if (!expected.isFile()) return;
@@ -325,7 +327,7 @@ export async function readMedia(
       .get(session.accountId, record.id, url)
   )
     problem.reason = "unreadable";
-  if (existing && existing.localPath === path.join(downloadDirectory(), existing.filename)) {
+  if (existing && (isSelectedDownload(existing) || existing.localPath === path.join(downloadDirectory(), existing.filename))) {
     problem.reason = existing.byteLength > limits.resource ? "oversize" : "unreadable";
     const bytes = await localFile(existing.filename, existing);
     // A concurrent reader can retire this operation while the handle is open.
@@ -337,7 +339,7 @@ export async function readMedia(
       return {
         bytes,
         mime: existing.contentType,
-        name: existing.filename,
+        name: existing.filename.replace(/[\\:]/g, "_"),
         quality: "original",
       };
   }

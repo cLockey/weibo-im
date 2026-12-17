@@ -188,6 +188,29 @@ describe("portable backup", () => {
     expect(readFileSync(path.join(root, "other"), "utf8")).toBe("foreign!");
   });
 
+  it("backs up only the registered selection outside Downloads, never a same-name replacement", async () => {
+    save(a, "file", { media_type: 5, fids: ["889"] });
+    const url = (await import("@/domain/im/message")).weiboFileUrl("889");
+    const folder = path.join(root, "selected");
+    mkdirSync(folder);
+    const filename = process.platform === "win32" ? "sample.txt" : "selected\\draft.txt";
+    const localPath = path.join(folder, filename);
+    writeFileSync(localPath, "original");
+    const record = {
+      messageId: a, attachmentUrl: url, filename, localPath, operationId: "save-as:example",
+      contentType: "text/plain", savedAt: 10, byteLength: 8,
+      fileIdentity: fileIdentity(statSync(localPath, { bigint: true }))!,
+    };
+    stageDownload(record);
+    confirmDownload(record, session.accountId);
+    const backup = async (name: string) =>
+      (await exportArchive(path.join(root, name), session, "", false, op)).coverage;
+    expect(await backup("before.zip")).toMatchObject({ original: 1, missing: 0 });
+    renameSync(localPath, localPath + ".held");
+    writeFileSync(localPath, "foreign!");
+    expect(await backup("after.zip")).toMatchObject({ original: 0, missing: 1 });
+  });
+
   it("does not count a partial attachment as an original during remote backup fill", async () => {
     save(a, "file", { media_type: 5, fids: ["889"] });
     requestAttachment.mockImplementation(async () => attachmentResponse(206, "part"));
