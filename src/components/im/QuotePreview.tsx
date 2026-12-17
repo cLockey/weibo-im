@@ -7,12 +7,13 @@ import { maskMessageMentions } from "@/domain/im/emoticon";
 import { getQuoteLayers } from "@/domain/im/message-quote";
 import { cn } from "@/lib/utils";
 import type { MessageQuote } from "@/types/im";
+import { MessagePreviewText } from "./MessageInlineText";
 
 interface QuotePreviewProps {
   quote: MessageQuote;
   isSelf: boolean;
   knownNames?: readonly string[];
-  onLocate: (depth: number) => void;
+  onLocate: (depth: number, source?: HTMLButtonElement) => void;
 }
 
 export function QuotePreview({ quote, isSelf, knownNames, onLocate }: QuotePreviewProps) {
@@ -41,12 +42,14 @@ export function QuotePreview({ quote, isSelf, knownNames, onLocate }: QuotePrevi
           if (list.scrollHeight > list.clientHeight) event.stopPropagation();
         }}>
         {(expanded ? layers : [quote]).map((layer, depth) => (
-          <button type="button" key={depth} title="定位原消息" onClick={() => onLocate(depth)}
+          <button type="button" key={depth} title="定位原消息" data-slot="message-quote"
+            onClick={event => onLocate(depth, event.detail === 0 ? event.currentTarget : undefined)}
             className="group/quote flex w-full min-w-0 cursor-pointer items-start gap-1.5 px-2 py-1.5 text-left leading-5 hover:bg-foreground/5 hover:text-foreground focus-visible:outline-ring focus-visible:-outline-offset-2">
             <span ref={depth === 0 ? excerpt : undefined}
               className={cn("min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere", !expanded && "line-clamp-2")}>
               {!privacy && layer.sender && <span className="font-medium text-foreground/80">{layer.sender}：</span>}
-              {layer.placeholder ? "点击查看原消息" : privacy ? maskMessageMentions(layer.text, knownNames) : layer.text}
+              {layer.placeholder ? "点击查看原消息"
+                : <MessagePreviewText text={privacy ? maskMessageMentions(layer.text, knownNames) : layer.text} />}
             </span>
             <ArrowUpLeft aria-hidden className="mt-1 size-3 shrink-0 opacity-65 group-hover/quote:opacity-100" />
           </button>

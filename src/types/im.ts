@@ -20,7 +20,7 @@ export interface WeiboUser {
 }
 
 export interface WeiboUrlObject {
-  url_ori: string;
+  url_ori?: string;
   status?: {
     text?: string;
     user?: { screen_name?: string };

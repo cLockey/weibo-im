@@ -54,6 +54,7 @@ import { cn, dayKeyOf, formatDayLabel } from "@/lib/utils";
 import { WeiboContact, WeiboMessage } from "@/types/im";
 import { ImageViewerModal } from "./ImageViewerModal";
 import { MessageImageAccount, MessageImagesVisible } from "@/client/im/message-image";
+import { DownloadScope } from "@/client/im/attachment-download";
 import {
   MessageBubble,
   MessageNotice,
@@ -111,13 +112,37 @@ interface HistoryScrollDiagnosticContext {
   loadingHistory: boolean;
 }
 
+interface ReadingFocus {
+  destination: "message" | "quote" | "latest";
+  source: HTMLButtonElement;
+  signal?: AbortSignal;
+}
+
 interface ScrollTarget {
   id: string;
   flashId?: string;
+  focus?: ReadingFocus;
   offset?: number;
   block: ScrollLogicalPosition;
   behavior?: ScrollBehavior;
   reason: string;
+}
+
+function focusReadingTarget(container: HTMLElement, element: HTMLElement, focus: ReadingFocus) {
+  // A history swap or the disappearance of a floating button can remove the
+  // source before layout. Never replace focus the reader has given elsewhere.
+  const { source, signal, destination } = focus;
+  if (signal?.aborted || document.activeElement !== (source.isConnected ? source : document.body)) return;
+  let row: Element | undefined = element;
+  if (destination === "latest") {
+    const rows = container.querySelectorAll("[data-message-kind]");
+    row = rows[rows.length - 1];
+  }
+  if (!row) return;
+  const quote = destination === "quote" ? row.querySelector<HTMLElement>('[data-slot="message-quote"]') : null;
+  const body = row.querySelector<HTMLElement>('[data-slot="message-bubble"]');
+  // Recalled messages and notices use the enclosing context menu trigger.
+  (quote ?? body ?? row.closest<HTMLElement>('[tabindex="0"]'))?.focus({ preventScroll: true });
 }
 
 interface PendingScrollTarget extends ScrollTarget {
@@ -148,6 +173,7 @@ interface MessagePaneProps {
   onToggleMute: (conversationKey: string, muted?: boolean, setting?: string) => void;
   onLatestVisible: () => void;
   onMarkRead: () => void;
+  readBlockedReason: string | null;
   onRetryMessages: () => void;
   jumpToMessageId?: string;
   onMessageJump?: () => void;
@@ -181,6 +207,7 @@ export const MessagePane = React.memo(function MessagePane({
   onBannerFilterSaved,
   onLatestVisible,
   onMarkRead,
+  readBlockedReason,
   onRetryMessages,
   jumpToMessageId,
   onMessageJump,
@@ -205,7 +232,9 @@ export const MessagePane = React.memo(function MessagePane({
   const [dismissedJumpKey, setDismissedJumpKey] = useState<string | null>(null);
   const scope = JSON.stringify([accountId, conversationKey]);
   const settings = useRef<GroupSettingsActions>(null);
-  const [reveal, setReveal] = useState<{ scope: string; id: string; reason: string; offset?: number } | null>(null);
+  const [reveal, setReveal] = useState<{
+    scope: string; id: string; reason: string; offset?: number; focus?: ReadingFocus;
+  } | null>(null);
   const filter = contact?.user.type === 2 ? contact.bannerFilter : undefined;
   const searchableHistory = useMemo(() => filter?.enabled && filter.keys.length
     ? live.filter(message => canRevealMessage(filter, message)) : live, [filter, live]);
@@ -231,6 +260,7 @@ export const MessagePane = React.memo(function MessagePane({
   const streamContainerRef = useRef<HTMLDivElement>(null);
   const unreadDividerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchToggleRef = useRef<HTMLButtonElement>(null);
   const flashTimerRef = useRef<number | null>(null);
   // A navigation may remount images and cards whose size settles after paint.
   // Only that explicit destination owns the viewport, until the next user input.
@@ -338,6 +368,12 @@ export const MessagePane = React.memo(function MessagePane({
     () => getBoundedMessageWindow(messages, historyEndId ?? renderEndMessageId),
     [messages, historyEndId, renderEndMessageId]
   );
+  const hasUnread = currentUnreadCount > 0 || !!contact?.hasMention;
+  const readHintId = React.useId();
+  const readHint = readBlockedReason || (loading ? "正在加载会话，暂时无法标为已读。" :
+    error ? "消息加载失败，请重试加载后再标为已读。" :
+    !renderedWindow.messages.length ? "暂无可显示的消息，暂时无法标为已读。" : null);
+
   historyDiagnosticContextRef.current = {
     messagesLength: messages.length,
     renderedStart: renderedWindow.start,
@@ -431,6 +467,7 @@ export const MessagePane = React.memo(function MessagePane({
     };
     releaseDestination();
     position();
+    if (target.focus) focusReadingTarget(container, element, target.focus);
     if ((target.flashId && !loadingHistory && !searchExtending) || target.reason === "explicit-bottom") {
       const observer = new ResizeObserver(() => {
         if (destinationObserver.current === observer) position();
@@ -944,7 +981,7 @@ export const MessagePane = React.memo(function MessagePane({
     }
   };
 
-  const handleScrollToBottom = () => {
+  const handleScrollToBottom = (event: React.MouseEvent<HTMLButtonElement>) => {
     if (messages.length === 0) return;
     quote.cancel();
     timeline.latest();
@@ -952,22 +989,21 @@ export const MessagePane = React.memo(function MessagePane({
     stopHistoryAdjustment();
     historyWheelDirectionRef.current = null;
     setPinnedToBottom(true, "explicit-bottom");
+    const target: ScrollTarget = {
+      id: "messages-end", block: "end", reason: "explicit-bottom",
+      focus: event.detail === 0 ? { destination: "latest", source: event.currentTarget } : undefined,
+    };
     if (page) {
-      queueScrollTarget({ id: "messages-end", block: "end", reason: "explicit-bottom" });
+      queueScrollTarget(target);
       setRenderWindowState({ conversationKey, endMessageId: null });
       setReveal(null);
       return;
     }
     if (renderedWindow.end === messages.length) {
-      applyScrollTarget({ id: "messages-end", block: "end", reason: "explicit-bottom" });
+      applyScrollTarget(target);
       return;
     }
-    queueScrollTarget({
-      id: "messages-end",
-      block: "end",
-      behavior: "auto",
-      reason: "explicit-bottom",
-    });
+    queueScrollTarget(target);
     setWindowEnd(messages.length - 1);
   };
 
@@ -977,6 +1013,7 @@ export const MessagePane = React.memo(function MessagePane({
     setSearchQuery("");
     setExecutedSearchQuery("");
     setActiveMatchIndex(0);
+    searchToggleRef.current?.focus({ preventScroll: true });
   }, []);
 
   const handleQueryChange = useCallback((value: string) => {
@@ -985,9 +1022,9 @@ export const MessagePane = React.memo(function MessagePane({
     setActiveMatchIndex(0);
   }, []);
 
-  const chooseQuote = useCallback((id: string) => {
+  const chooseQuote = useCallback((id: string, source: HTMLButtonElement | undefined, signal: AbortSignal) => {
     setRenderWindowState({ conversationKey, endMessageId: null });
-    setReveal({ scope, id, reason: "quote" });
+    setReveal({ scope, id, reason: "quote", focus: source ? { destination: "message", source, signal } : undefined });
   }, [scope, conversationKey]);
   const quote = useQuoteLookup(async (reply, depth, signal, upstream) => {
     const origin = getMessageId(reply);
@@ -999,23 +1036,26 @@ export const MessagePane = React.memo(function MessagePane({
     return await visit(id, { id: origin, offset }, signal) ? id : null;
   }, chooseQuote);
 
-  const handleReturn = () => {
+  const handleReturn = (event: React.MouseEvent<HTMLButtonElement>) => {
     quote.cancel();
     const position = timeline.back();
     if (position) {
       setRenderWindowState({ conversationKey, endMessageId: null });
-      setReveal({ scope, ...position, reason: "return" });
+      const focus: ReadingFocus | undefined = event.detail === 0
+        ? { destination: position.fromSearch ? "message" : "quote", source: event.currentTarget } : undefined;
+      setReveal({ scope, ...position, reason: "return", focus });
     }
   };
 
-  const jumpToMessage = useCallback((index: number, messageId: string, reason: string, offset?: number) => {
+  const jumpToMessage = useCallback((index: number, { id, reason, offset, focus }: NonNullable<typeof reveal>) => {
     stopHistoryAdjustment();
     historyWheelDirectionRef.current = null;
     advanceScrollIntent(reason);
     focusMessageIndex(index, {
-      id: messageDomId(messageId),
-      flashId: messageId,
+      id: messageDomId(id),
+      flashId: id,
       offset,
+      focus,
       block: "center",
       reason,
     });
@@ -1049,7 +1089,7 @@ export const MessagePane = React.memo(function MessagePane({
     const index = messages.findIndex(m => getMessageId(m) === reveal.id);
     if (index < 0) return;
     positionedReveal.current = reveal;
-    jumpToMessage(index, reveal.id, reveal.reason, reveal.offset);
+    jumpToMessage(index, reveal);
   }, [messages, scope, reveal, jumpToMessage]);
 
   useEffect(() => {
@@ -1197,18 +1237,27 @@ export const MessagePane = React.memo(function MessagePane({
   // The end of a historical page or an older rendered slice isn't the live end.
   useEffect(() => {
     const container = streamContainerRef.current;
-    if (!container || !conversationKey || !contact || !(currentUnreadCount || contact.hasMention) ||
-        loading || error || readState === "pending" || readState === "error" || page || jumpToMessageId ||
-        viewer.selectedIndex >= 0 || renderedWindow.end !== messages.length || !messages.length) return;
+    const tail = messages.at(-1);
+    if (!container || !conversationKey || !contact || !hasUnread || readHint || readError ||
+        readState === "pending" || readState === "error" || page || jumpToMessageId ||
+        viewer.selectedIndex >= 0 || renderedWindow.end !== messages.length || !tail || tail.summaryOnly) return;
     const latest = getMessageId(live[live.length - 1]);
     const summary = getMessageId(contact.message);
     if (/^\d+$/.test(summary) && /^\d+$/.test(latest) && BigInt(summary) > BigInt(latest) &&
         !hidesBanner(contact.bannerFilter, contact.message)) return;
+    // A recovered message can be below a long archive. Confirm that the current
+    // tail actually rendered and intersects the stream at the live bottom.
+    const row = document.getElementById(messageDomId(getMessageId(tail)));
+    if (!row || !container.contains(row)) return;
+    const body = row.querySelector('[data-slot="message-bubble"]') ?? row;
     const check = () => {
       if (container !== streamContainerRef.current || positionedConversationRef.current !== conversationKey ||
           pendingScrollTargetRef.current || historyAdjustmentRef.current || container.clientHeight <= 0 ||
-          container.scrollHeight - container.scrollTop - container.clientHeight > 2) return;
-      onLatestVisible();
+          container.scrollHeight - container.scrollTop - container.clientHeight > 2 || !container.contains(body)) return;
+      const bounds = container.getBoundingClientRect();
+      const rect = body.getBoundingClientRect();
+      if (rect.height && rect.width && rect.bottom > bounds.top && rect.top < bounds.bottom &&
+          rect.right > bounds.left && rect.left < bounds.right) onLatestVisible();
     };
     // An initial jump to the first unread can leave scrollTop at zero, so
     // there may be no scroll event to reveal the shortcut back to the end.
@@ -1219,6 +1268,7 @@ export const MessagePane = React.memo(function MessagePane({
       }
     });
     observer.observe(container);
+    observer.observe(body);
     container.addEventListener("scroll", check);
     window.addEventListener("focus", check);
     document.addEventListener("visibilitychange", check);
@@ -1229,8 +1279,8 @@ export const MessagePane = React.memo(function MessagePane({
       window.removeEventListener("focus", check);
       document.removeEventListener("visibilitychange", check);
     };
-  }, [contact, conversationKey, currentUnreadCount, error, jumpToMessageId, live, loading, messages.length,
-    onLatestVisible, page, readState, renderedWindow.end, viewer.selectedIndex]);
+  }, [contact, conversationKey, hasUnread, jumpToMessageId, live, messages, onLatestVisible, page,
+    readError, readHint, readState, renderedWindow.end, viewer.selectedIndex]);
 
   if (!contact || !conversationKey) {
     return <div data-testid="empty-conversation" className="flex-1 bg-background" />;
@@ -1241,6 +1291,7 @@ export const MessagePane = React.memo(function MessagePane({
   const isMuted = contact.isMuted;
 
   return (
+    <DownloadScope value={scope}>
     <MessageImageAccount value={accountId}>
     <MessageImagesVisible value={viewer.selectedIndex < 0}>
     <main
@@ -1268,6 +1319,7 @@ export const MessagePane = React.memo(function MessagePane({
             type="button"
             size="icon-sm"
             variant={searchOpen ? "secondary" : "outline"}
+            ref={searchToggleRef}
             data-testid="message-search-toggle"
             aria-label="搜索本会话消息"
             aria-expanded={searchOpen}
@@ -1315,14 +1367,15 @@ export const MessagePane = React.memo(function MessagePane({
             )}
           </Button>}
 
-          {!readError && (currentUnreadCount > 0 || contact.hasMention) && (
+          {!readError && hasUnread && (
             <Button
               type="button"
               size="sm"
               variant="outline"
               data-testid="mark-read"
               onClick={onMarkRead}
-              disabled={readState === "pending"}
+              disabled={readState === "pending" || !!readHint}
+              aria-describedby={readHint ? readHintId : undefined}
               title="消除会话已读游标"
               className="text-sm"
             >
@@ -1341,6 +1394,12 @@ export const MessagePane = React.memo(function MessagePane({
           )}
         </div>
       </header>
+
+      {readHint && (hasUnread || readError) && (
+        <div id={readHintId} role="status" className="border-b bg-muted px-4 py-2 text-sm text-muted-foreground">
+          {readHint}
+        </div>
+      )}
 
       {searchOpen && (
         <MessageSearch
@@ -1384,6 +1443,8 @@ export const MessagePane = React.memo(function MessagePane({
             variant="destructive"
             data-testid="mark-read"
             onClick={onMarkRead}
+            disabled={!!readHint}
+            aria-describedby={readHint ? readHintId : undefined}
           >
             <RefreshCw className="h-3 w-3" />
             <span>重试已读</span>
@@ -1560,7 +1621,7 @@ export const MessagePane = React.memo(function MessagePane({
                 onLike={onLike}
                 onOpenQuote={quote.open}
                 quoteFeedback={quote.feedback && getMessageId(quote.feedback.reply) === messageIdentifier
-                  ? <QuoteFeedback phase={quote.feedback.phase} cancel={quote.cancel} retry={quote.retry} />
+                  ? <QuoteFeedback phase={quote.feedback.phase} depth={quote.feedback.depth} cancel={quote.cancel} retry={quote.retry} />
                   : undefined}
                 knownMentionNames={messageItem.quote || (messageItem.content || messageItem.text)?.includes("@") ? knownMentionNames : undefined}
                 message={messageItem}
@@ -1681,5 +1742,6 @@ export const MessagePane = React.memo(function MessagePane({
     </main>
     </MessageImagesVisible>
     </MessageImageAccount>
+    </DownloadScope>
   );
 });

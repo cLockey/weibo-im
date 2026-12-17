@@ -12,7 +12,7 @@ import { getMessageSearchText, type SearchMatch } from "@/domain/im/search";
 import { Spinner } from "@/components/ui/spinner";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { WeiboMessage } from "@/types/im";
-import { HighlightedText } from "./MessageSegments";
+import { MessagePreviewText } from "./MessageInlineText";
 import { buildSearchSnippet, formatCoverageTime } from "./message-presentation";
 
 /**
@@ -73,6 +73,7 @@ export function MessageSearch({
 }: MessageSearchProps) {
   const privacy = usePrivacyMode();
   const listRef = useRef<HTMLDivElement>(null);
+  const composing = useRef(false);
   const trimmedQuery = query.trim();
 
   // The array is oldest-first, so the head is the far edge of what has been searched.
@@ -88,12 +89,13 @@ export function MessageSearch({
   }, [activeIndex]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       onClose();
       return;
     }
-    if (matches.length === 0) {
+    if (event.target !== inputRef.current || matches.length === 0) {
       return;
     }
     if (event.key === "ArrowDown") {
@@ -132,6 +134,9 @@ export function MessageSearch({
           value={query}
           autoFocus
           aria-label="搜索本会话消息"
+          onCompositionStart={() => { composing.current = true; }}
+          onCompositionEnd={() => { composing.current = false; }}
+          onBlur={() => { composing.current = false; }}
           placeholder="搜索本会话消息（↑↓ 选择，回车跳转）"
           onChange={(event) => {
             onQueryChange(event.target.value);
@@ -168,7 +173,8 @@ export function MessageSearch({
 
       <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
         <span data-testid="message-search-coverage" className="text-2xs text-muted-foreground">
-          {coverageLabel ? "已搜索到 " + coverageLabel + " 之前的消息" : "当前会话还没有可搜索的消息"}
+          {coverageLabel ? "已加载消息最早至 " + coverageLabel
+            : messages.length ? "仅搜索已加载的消息" : "当前会话还没有可搜索的消息"}
         </span>
         <Separator orientation="vertical" className="h-3" />
         <span className="font-mono text-2xs text-muted-foreground">
@@ -276,7 +282,7 @@ export function MessageSearch({
                       <span>{formatSmartTime(message.time || message.created_at)}</span>
                     </span>
                     {!privacy && <span className="line-clamp-2 w-full text-xs font-normal text-foreground">
-                      <HighlightedText text={snippet.text} ranges={snippet.ranges} />
+                      <MessagePreviewText text={snippet.text} ranges={snippet.ranges} />
                     </span>}
                   </Button>
                 );

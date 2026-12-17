@@ -12,6 +12,7 @@ import {
   deleteAgentSession,
   getAgentSession,
   getDatabase,
+  getDownloadedFile,
   insertAgentSession,
   latestSchemaVersion,
   listAgentSessions,
@@ -87,6 +88,7 @@ describe("store schema", () => {
     expect(names).toContain("agent_sessions");
     expect(names).toContain("downloaded_files");
     expect(names).toContain("schema_version");
+    expect(names).toEqual(expect.arrayContaining(["backup_omissions","backup_record_issues","backup_media_identity"]));
 
     // A second connection over the same schema must be a no-op, not a re-apply.
     expect(() => getDatabase()).not.toThrow();
@@ -110,7 +112,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(16);
+    expect(latestSchemaVersion()).toBe(18);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -220,6 +222,75 @@ describe("file backed database", () => {
 
     const hits = await searchPreservedTextAsync(ACCOUNT, "异步搜索专用词", null, 10);
     expect(hits.map((hit) => hit.messageId)).toEqual(["10731"]);
+  });
+
+  it.each(["fork", "upstream"])("upgrades the %s layout of schema 16 without losing data", (source) => {
+    const db = getDatabase();
+    db.exec(`
+      insert into agent_sessions (id,agent_id,acp_session_id,cwd,created_at,updated_at)
+        values ('old','codex','acp-1','.',100,100);
+      insert into downloaded_files (message_id, attachment_url, filename, local_path, byte_length, content_type, saved_at)
+        values ('42','url','legacy.txt','legacy.txt',7,'text/plain',123);
+      insert into backup_download_owners values ('42','url','uid:1');
+      update schema_version set version=16;
+    `);
+    if (source === "fork") {
+      db.exec(`
+        drop table pending_downloads;
+        alter table downloaded_files drop column operation_id;
+        alter table downloaded_files drop column file_identity;
+        drop table backup_omissions;
+        drop table backup_record_issues;
+        drop table backup_media_identity;
+        update agent_sessions set custom_model=1, feed_scope='{"accountId":"uid:123","groupId":"special"}';
+      `);
+    } else {
+      db.exec(`
+        alter table agent_sessions drop column feed_scope;
+        alter table agent_sessions drop column custom_model;
+        insert into backup_omissions values ('uid:1','legacy','incomplete');
+      `);
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      resetStoreForTests();
+      const reopened = getDatabase();
+      expect(currentSchemaVersion()).toBe(latestSchemaVersion());
+      const agent = reopened.prepare("select custom_model, feed_scope from agent_sessions where id='old'").get();
+      expect(agent).toEqual(source === "fork"
+        ? { custom_model: 1, feed_scope: '{"accountId":"uid:123","groupId":"special"}' }
+        : { custom_model: 0, feed_scope: null });
+      expect(getDownloadedFile("42", "url")).toMatchObject({
+        filename: "legacy.txt", operationId: null, fileIdentity: null,
+      });
+      expect(reopened.prepare("select account_id from backup_download_owners").get()).toEqual({ account_id: "uid:1" });
+      expect(reopened.prepare("select key from backup_omissions").all()).toEqual(source === "fork" ? [] : [{ key: "legacy" }]);
+      for (const name of ["pending_downloads", "backup_record_issues", "backup_media_identity"]) {
+        expect(reopened.prepare("select name from sqlite_master where type='table' and name=?").get(name)).toBeTruthy();
+      }
+    }
+  });
+
+  it("keeps schema 14 downloads and owners unchanged across migration and reopen", () => {
+    const db = getDatabase();
+    db.exec(`
+      drop table pending_downloads;
+      alter table downloaded_files drop column operation_id;
+      alter table downloaded_files drop column file_identity;
+      update schema_version set version=14;
+      insert into downloaded_files values ('42','url','legacy.txt','legacy.txt',7,'text/plain',123);
+      insert into backup_download_owners values ('42','url','uid:1');
+    `);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      resetStoreForTests();
+      expect(currentSchemaVersion()).toBe(latestSchemaVersion());
+      expect(getDownloadedFile("42", "url")).toEqual({
+        messageId: "42", attachmentUrl: "url", filename: "legacy.txt", localPath: "legacy.txt",
+        byteLength: 7, contentType: "text/plain", savedAt: 123, operationId: null, fileIdentity: null,
+      });
+      expect(getDatabase().prepare("select * from pending_downloads").all()).toEqual([]);
+      expect(getDatabase().prepare("select account_id from backup_download_owners").all())
+        .toEqual([{ account_id: "uid:1" }]);
+    }
   });
 
   it("upgrades a legacy version-4 database whose fourth migration was sync_state", () => {

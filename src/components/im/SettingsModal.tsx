@@ -4,7 +4,9 @@ import React, { useEffect, useState } from "react";
 import { DesktopUpdateControl } from "./DesktopUpdateControl";
 import { BackupControl } from "@/components/backup/BackupControl";
 import { BuildStamp } from "./BuildStamp";
-import { Bell, BellOff, LogIn, LogOut, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
+import { Bell, BellOff, FolderDown, LogIn, LogOut, SlidersHorizontal, Volume2, VolumeX } from "lucide-react";
+import { isDesktopApp } from "@/client/desktop/login";
+import { readAskDownloadLocation, saveAskDownloadLocation } from "@/client/im/attachment-download";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -126,6 +128,7 @@ export function SettingsModal({
   );
   const [deliveryNote, setDeliveryNote] = useState<string | null>(null);
   const [testPending, setTestPending] = useState(false);
+  const [askLocation, setAskLocation] = useState(readAskDownloadLocation);
   const [backupAccount, setBackupAccount] = useState<string | null>(null);
   useEffect(() => {
     if (!isOpen || accountId) return;
@@ -192,7 +195,7 @@ export function SettingsModal({
             通知与消息偏好设置
           </DialogTitle>
           <DialogDescription className="sr-only">
-            设置全局免打扰、新消息提示音与系统原生桌面通知。
+            设置全局免打扰、新消息提示音、桌面通知和附件下载方式。
           </DialogDescription>
         </DialogHeader>
 
@@ -228,6 +231,18 @@ export function SettingsModal({
               onUpdateSettings({ ...settings, soundEnabled: nextChecked });
             }}
           />
+
+          {isDesktopApp() && <SettingRow
+            id="setting-ask-download-location"
+            icon={<FolderDown className="size-3.5 text-primary" />}
+            title="每次询问保存位置"
+            description="聊天文件和视频原件默认保存到系统下载文件夹。开启后，每次下载都可以选择文件名和位置。"
+            checked={askLocation}
+            onCheckedChange={(ask) => {
+              saveAskDownloadLocation(ask);
+              setAskLocation(ask);
+            }}
+          />}
 
           <div className={cn(SETTING_CARD_CLASSES, "space-y-2.5")}>
             <div className="flex items-center justify-between gap-2">

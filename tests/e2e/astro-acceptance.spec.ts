@@ -98,7 +98,30 @@ test("READ-05 verified: old acknowledgement leaves a new arrival unread until se
   expect(attempts).toBe(2);
 });
 
-test("READ-03 verified: hidden document does not mark read, visibility restoration does", async ({ page }) => {
+test("READ-06: a recovered message below the viewport is not read until displayed", async ({ page }) => {
+  const group = SYNTHETIC_MESSAGES_GROUP_101;
+  const text = "Archived line\n".repeat(80);
+  const recorder = await setupDeterministicMocks(page, {
+    messagesMap: { "101": { ...group, messages: [{ ...group.messages[0], text, content: text }],
+      hasMore: false, nextCursor: null, upstream: { status: "unreachable", fetchedAt: 1700000000 } } },
+    pollResponseMap: { "101": { accountId: group.accountId, conversationKey: group.conversationKey,
+      newMessages: group.messages.slice(1), upstream: SYNTHETIC_UPSTREAM_OK } },
+  });
+  await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
+  const target = page.getByTestId("message-1003");
+  await expect(page.getByTestId("mark-read")).toBeDisabled();
+  await expect(target).toBeAttached({ timeout: 10000 });
+  await expect(target).not.toBeInViewport();
+  await expect(page.getByTestId("mark-read")).toBeEnabled();
+  expect(recorder.getRecordedReads()).toHaveLength(0);
+  await page.getByRole("log").evaluate(stream => { stream.scrollTop = stream.scrollHeight; });
+  await expect(target).toBeInViewport();
+  await expect(page.getByTestId("mark-read")).toHaveCount(0);
+  expect(recorder.getRecordedReads()).toHaveLength(1);
+});
+
+test("READ-03: resuming waits for a verified account and explains how to recover", async ({ page }) => {
   await page.addInitScript(() => {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
   });
@@ -109,10 +132,25 @@ test("READ-03 verified: hidden document does not mark read, visibility restorati
   const badge = page.getByTestId("conversation-group-101").getByTestId("conversation-unread-badge");
   await expect(badge).toHaveText("3");
   expect(recorder.getRecordedReads()).toHaveLength(0);
+  const refresh = gate();
+  await page.route("**/api/weibo/contacts*", async route => {
+    await refresh.promise;
+    await route.fulfill({ status: 502, json: { ok: false, error: { code: "NETWORK_ERROR", message: "offline" } } });
+  }, { times: 1 });
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
     document.dispatchEvent(new Event("visibilitychange"));
   });
+  const mark = page.getByTestId("mark-read");
+  await expect(mark).toBeDisabled();
+  await expect(mark).toHaveAccessibleDescription(/正在核对当前账号/);
+  refresh.release();
+  await expect(mark).toHaveAccessibleDescription(/核对失败.*重试/);
+  await expect(mark).toBeDisabled();
+  await expect(page.getByText(/账号核对失败.*自动刷新/)).toBeVisible();
+  await expect(badge).toHaveText("3");
+  expect(recorder.getRecordedReads()).toHaveLength(0);
+  await page.getByRole("button", { name: "重试", exact: true }).click();
   await expect(badge).toHaveCount(0);
   expect(recorder.getRecordedReads().filter(record => record.id === "101")).toHaveLength(1);
 });

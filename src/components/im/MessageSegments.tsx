@@ -7,15 +7,17 @@ import React from "react";
 import { Download, ExternalLink, FileArchive, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DEFAULT_POST_COVER, type MessageSegment, type TextSegment } from "@/domain/im/message-body";
-import type { MessageTextRun } from "@/domain/im/emoticon";
-import { highlightRanges, type HighlightRange } from "@/domain/im/search";
-import { splitTextByRanges } from "./message-presentation";
+import { highlightRanges } from "@/domain/im/search";
+import { HighlightedText, MessageInlineText } from "./MessageInlineText";
 import { ImageActionMenu, useImageActions } from "./ImageActionMenu";
 import { weiboFileUrl } from "@/domain/im/message";
 import { originalImageSource, type MessageImageSource } from "@/domain/im/message-image";
 import { MessageImageAccount, MessageImagesVisible, messageImageUrl } from "@/client/im/message-image";
+import { DownloadScope, observeDownload, readAskDownloadLocation, startDownload } from "@/client/im/attachment-download";
+import { isDesktopApp } from "@/client/desktop/login";
 import { useVisibleImage } from "@/client/im/useVisibleImage";
 import { MessageVideo } from "./MessageVideo";
+import { FILE_TOO_LARGE_MESSAGE, MAX_FILE_BYTES } from "@/domain/im/file-download";
 import { TextActionMenu } from "./TextActionMenu";
 
 /**
@@ -27,34 +29,6 @@ import { TextActionMenu } from "./TextActionMenu";
  * upstream by `buildMessageBody`; this file only paints whatever it is handed, in order, and can
  * neither drop a segment nor let one suppress another.
  */
-
-interface HighlightedTextProps {
-  text: string;
-  ranges: HighlightRange[];
-}
-
-/** Wraps every matched run in a `<mark>`; renders plain text when there is nothing to mark. */
-export function HighlightedText({ text, ranges }: HighlightedTextProps) {
-  if (ranges.length === 0) {
-    return <>{text}</>;
-  }
-  return (
-    <>
-      {splitTextByRanges(text, ranges).map((run, runIndex) =>
-        run.highlighted ? (
-          <mark
-            key={runIndex}
-            className="rounded-xs bg-highlight px-0.5 text-highlight-foreground"
-          >
-            {run.text}
-          </mark>
-        ) : (
-          <React.Fragment key={runIndex}>{run.text}</React.Fragment>
-        )
-      )}
-    </>
-  );
-}
 
 /** Weibo image hosts reject cross-origin reads, so every remote image goes through the proxy. */
 function toProxiedUrl(rawUrl: string): string {
@@ -86,72 +60,9 @@ function CardThumbnail({ url, fallbackUrl, local, width, height }: {
   );
 }
 
-interface MessageEmoticonProps {
-  run: Extract<MessageTextRun, { kind: "emoticon" }>;
-}
-
-/** A missing/retired CDN asset falls back to the source token instead of a broken image. */
-function MessageEmoticon({ run }: MessageEmoticonProps) {
-  const [failed, setFailed] = React.useState(false);
-
-  if (failed) {
-    return <>{run.marker}</>;
-  }
-
-  return (
-    // eslint-disable-next-line @next/next/no-img-element -- proxied upstream emoticon.
-    <img
-      src={toProxiedUrl(run.url)}
-      alt={run.marker}
-      data-slot="message-emoticon"
-      loading="lazy"
-      decoding="async"
-      className="inline-block h-[18px] w-[18px] object-contain align-[-3px]"
-      onError={() => {
-        setFailed(true);
-      }}
-    />
-  );
-}
-
 function TextSegmentContent({ segment, query }: { segment: TextSegment; query: string }) {
-  const privacy = usePrivacyMode();
-  const ranges = query ? highlightRanges(segment.text, query) : [];
-  if (!segment.runs) {
-    return <HighlightedText text={segment.text} ranges={ranges} />;
-  }
-
-  let offset = 0;
-  const children: React.ReactNode[] = [];
-  for (const run of segment.runs) {
-    const start = offset;
-    offset += run.kind === "emoticon" ? run.marker.length : run.text.length;
-    if (run.kind === "emoticon") {
-      children.push(<MessageEmoticon key={`${start}-${run.url}`} run={run} />);
-      continue;
-    }
-    if (privacy && run.kind === "link" && run.text.startsWith("@")) {
-      children.push(<span key={start}>@****</span>);
-      continue;
-    }
-    const within = ranges.filter(range => range.end > start && range.start < offset)
-      .map(range => ({ start: Math.max(0, range.start - start), end: Math.min(offset, range.end) - start }));
-    const content = <HighlightedText text={run.text} ranges={within} />;
-    children.push(run.kind === "link" ? (
-      <a
-        key={start}
-        href={run.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="text-blue-700 hover:underline dark:text-blue-300"
-      >
-        {run.label && within.length > 0
-          ? <HighlightedText text={run.label} ranges={[{ start: 0, end: run.label.length }]} />
-          : run.label || content}
-      </a>
-    ) : <React.Fragment key={start}>{content}</React.Fragment>);
-  }
-  return <>{children}</>;
+  return <MessageInlineText text={segment.text} runs={segment.runs}
+    ranges={query ? highlightRanges(segment.text, query) : []} interactiveLinks />;
 }
 
 function downloadUrl(rawUrl: string, messageId: string, statusOnly = false): string {
@@ -182,6 +93,55 @@ function downloadErrorCode(payload: unknown): string | null {
   return null;
 }
 
+function downloadFailureHint(payload: unknown, ask: boolean): string {
+  const message = downloadErrorMessage(payload);
+  // Some codes cover several causes. Only match known variants and render local copy.
+  switch (downloadErrorCode(payload)) {
+    case "FILE_DIALOG_ERROR":
+      return "\u65e0\u6cd5\u6253\u5f00\u53e6\u5b58\u4e3a\u7a97\u53e3\uff0c\u8bf7\u91cd\u8bd5";
+    case "FILE_TARGET_CHANGED":
+      return "\u4fdd\u5b58\u4f4d\u7f6e\u6216\u6587\u4ef6\u5df2\u53d8\u5316\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9";
+    case "FILE_RECOVERY":
+      return "\u672a\u80fd\u66ff\u6362\uff0c\u8bf7\u5728\u6240\u9009\u76ee\u5f55\u7684 Weibo-Recovery- \u6587\u4ef6\u5939\u4e2d\u67e5\u627e previous \u6587\u4ef6";
+    case "FILE_TARGET_ERROR":
+      return "\u5199\u5165\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u6240\u9009\u4f4d\u7f6e\u7684\u6587\u4ef6\u3001\u6743\u9650\u548c\u5269\u4f59\u7a7a\u95f4\u540e\u91cd\u8bd5";
+    case "FILE_TARGET_RECORD_ERROR":
+      return "\u65e0\u6cd5\u4fdd\u5b58\u4e0b\u8f7d\u8bb0\u5f55\uff0c\u8bf7\u68c0\u67e5\u6240\u9009\u6587\u4ef6\u540e\u91cd\u8bd5";
+    case "UPSTREAM_TIMEOUT":
+      return "\u4e0b\u8f7d\u8d85\u65f6\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5";
+    case "UPSTREAM_ERROR":
+      return "\u6587\u4ef6\u4f20\u8f93\u5931\u8d25\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5";
+    case "PROTOCOL_ERROR":
+      if (message === FILE_TOO_LARGE_MESSAGE) {
+        return `\u6587\u4ef6\u8d85\u8fc7 ${MAX_FILE_BYTES / 1024 / 1024} MiB\uff0c\u8bf7\u8054\u7cfb\u5bf9\u65b9\u53d1\u9001\u8f83\u5c0f\u7684\u6587\u4ef6`;
+      }
+      return message === "\u6587\u4ef6\u4e0d\u5b8c\u6574\uff0c\u8bf7\u91cd\u8bd5"
+        ? "\u6587\u4ef6\u4e0d\u5b8c\u6574\uff0c\u8bf7\u91cd\u8bd5"
+        : "\u65e0\u6cd5\u83b7\u53d6\u6709\u6548\u6587\u4ef6\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5";
+    case "SESSION_MISSING":
+    case "SESSION_EXPIRED":
+      return "\u8bf7\u91cd\u65b0\u767b\u5f55\u540e\u4e0b\u8f7d";
+    case "FILE_SAVE_ERROR":
+      switch (message) {
+        case "\u65e0\u6cd5\u521b\u5efa\u4e0b\u8f7d\u6587\u4ef6\u5939":
+          return "\u65e0\u6cd5\u521b\u5efa\u4e0b\u8f7d\u6587\u4ef6\u5939\uff0c\u8bf7\u68c0\u67e5\u6743\u9650\u540e\u91cd\u8bd5";
+        case "\u65e0\u6cd5\u5728\u4e0b\u8f7d\u6587\u4ef6\u5939\u521b\u5efa\u6587\u4ef6":
+          return "\u65e0\u6cd5\u5728\u4e0b\u8f7d\u6587\u4ef6\u5939\u521b\u5efa\u6587\u4ef6\uff0c\u8bf7\u68c0\u67e5\u6743\u9650\u548c\u7a7a\u95f4\u540e\u91cd\u8bd5";
+        case "\u4e0b\u8f7d\u6587\u4ef6\u5939\u4e2d\u540c\u540d\u6587\u4ef6\u8fc7\u591a":
+          return "\u4e0b\u8f7d\u6587\u4ef6\u5939\u4e2d\u540c\u540d\u6587\u4ef6\u8fc7\u591a\uff0c\u8bf7\u6574\u7406\u540e\u91cd\u8bd5";
+        case "\u5199\u5165\u5931\u8d25\uff0c\u4e0b\u8f7d\u76ee\u5f55\u53ef\u80fd\u7559\u6709\u4e0d\u5b8c\u6574\u6587\u4ef6\uff0c\u8bf7\u91cd\u8bd5":
+          return "\u5199\u5165\u5931\u8d25\uff0c\u4e0b\u8f7d\u6587\u4ef6\u5939\u53ef\u80fd\u7559\u6709\u4e0d\u5b8c\u6574\u6587\u4ef6\uff0c\u8bf7\u68c0\u67e5\u540e\u91cd\u8bd5";
+        default:
+          return "\u5199\u5165\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u548c\u5269\u4f59\u7a7a\u95f4\u540e\u91cd\u8bd5";
+      }
+    case "FILE_RECORD_ERROR":
+      return "\u65e0\u6cd5\u4fdd\u5b58\u4e0b\u8f7d\u8bb0\u5f55\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u540e\u91cd\u8bd5";
+    default:
+      if (ask) return "\u65e0\u6cd5\u786e\u8ba4\u662f\u5426\u5df2\u4fdd\u5b58\uff0c\u8bf7\u68c0\u67e5\u6240\u9009\u4f4d\u7f6e\u540e\u91cd\u8bd5";
+      return "\u65e0\u6cd5\u786e\u8ba4\u662f\u5426\u5df2\u4fdd\u5b58\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u540e\u91cd\u8bd5";
+  }
+}
+
 function formatFileSize(byteLength: number): string {
   if (byteLength < 1024) return `${byteLength} B`;
   if (byteLength < 1024 * 1024) return `${(byteLength / 1024).toFixed(1)} KB`;
@@ -190,6 +150,7 @@ function formatFileSize(byteLength: number): string {
 
 interface FileResponsePayload {
   file?: {
+    selected?: boolean;
     byteLength?: number | null;
     filename?: string;
   };
@@ -198,13 +159,14 @@ interface FileResponsePayload {
   } | null;
 }
 
-function fileDetails(payload: unknown): { byteLength: number | null; filename: string } | null {
+function fileDetails(payload: unknown) {
   if (!payload || typeof payload !== "object" || !("file" in payload)) return null;
   const file = (payload as FileResponsePayload).file;
   if (!file || typeof file.filename !== "string" || file.filename.length === 0) return null;
   return {
     byteLength: typeof file.byteLength === "number" ? file.byteLength : null,
     filename: file.filename,
+    selected: file.selected === true,
   };
 }
 
@@ -213,18 +175,42 @@ function isSavedDownload(payload: unknown): boolean {
   return (payload as FileResponsePayload).download?.status === "saved";
 }
 
+async function downloadFile(messageId: string, url: string, suggestedName: string) {
+  const ask = isDesktopApp() && readAskDownloadLocation();
+  const response = await fetch("/api/file", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(ask
+      ? { action: "saveAs", messageId, url, suggestedName }
+      : { action: "download", messageId, url, destination: "downloads" }),
+  }).catch(() => null);
+  if (!response) throw new Error(downloadFailureHint(null, ask));
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(downloadFailureHint(payload, ask));
+  if ((payload as FileResponsePayload | null)?.download?.status === "cancelled") return null;
+  const saved = fileDetails(payload);
+  if (!saved || saved.byteLength === null || saved.byteLength <= 0) {
+    throw new Error(downloadFailureHint(null, ask));
+  }
+  return { ...saved, byteLength: saved.byteLength };
+}
+
 function FileSegment({
+  downloadKey,
   caption,
   compact,
   label,
   messageId,
   query,
   url,
-}: Extract<MessageSegment, { kind: "file" }> & { caption?: TextSegment; compact?: boolean; messageId: string; query: string }) {
+}: Extract<MessageSegment, { kind: "file" }> & {
+  caption?: TextSegment; compact?: boolean; downloadKey: string; messageId: string; query: string;
+}) {
   const [state, setState] = React.useState<"idle" | "downloading" | "saved" | "opening">("idle");
   const [error, setError] = React.useState("");
   const [metadataState, setMetadataState] = React.useState<"loading" | "ready" | "failed">("loading");
-  const [details, setDetails] = React.useState<{ byteLength: number | null; filename: string } | null>(null);
+  const [details, setDetails] = React.useState<NonNullable<FileResponsePayload["file"]> | null>(null);
   const stateRef = React.useRef(state);
   const busyRef = React.useRef(false);
   const requestRevisionRef = React.useRef(0);
@@ -233,6 +219,18 @@ function FileSegment({
     stateRef.current = next;
     setState(next);
   }, []);
+
+  React.useLayoutEffect(() => observeDownload(downloadKey, update => {
+    ++requestRevisionRef.current;
+    busyRef.current = update.state === "downloading";
+    setError(update.state === "failed" ? update.error : "");
+    if (update.state === "idle") setMetadataState(current => current === "loading" ? "ready" : current);
+    if (update.state === "saved") {
+      setDetails(update.file);
+      setMetadataState("ready");
+    }
+    transition(update.state === "failed" ? "idle" : update.state);
+  }), [downloadKey, transition]);
 
   const refreshStatus = React.useCallback(async (
     statusOnly: boolean,
@@ -273,7 +271,7 @@ function FileSegment({
   React.useEffect(() => {
     const controller = new AbortController();
     const initialCheck = window.setTimeout(() => {
-      void refreshStatus(Boolean(compact), controller.signal);
+      if (!busyRef.current) void refreshStatus(Boolean(compact), controller.signal);
     }, 0);
 
     const revalidateWhenVisible = () => {
@@ -295,43 +293,9 @@ function FileSegment({
     };
   }, [compact, refreshStatus]);
 
-  async function saveFile() {
+  function saveFile() {
     if (busyRef.current) return;
-    busyRef.current = true;
-    const revision = ++requestRevisionRef.current;
-    transition("downloading");
-    setError("");
-    try {
-      const response = await fetch("/api/file", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "download", messageId, url }),
-      });
-      let payload: unknown = null;
-      try {
-        payload = await response.json();
-      } catch {
-        // The status still gives a useful failure when an intermediary returned no JSON body.
-      }
-      if (!response.ok) {
-        throw new Error(downloadErrorMessage(payload));
-      }
-      const saved = fileDetails(payload);
-      if (!saved || saved.byteLength === null || saved.byteLength <= 0) {
-        throw new Error("文件未能保存，请重试");
-      }
-      if (revision !== requestRevisionRef.current) return;
-      setDetails(saved);
-      setMetadataState("ready");
-      transition("saved");
-    } catch (cause: unknown) {
-      if (revision !== requestRevisionRef.current) return;
-      setError(cause instanceof Error ? cause.message : "文件下载失败，请稍后重试");
-      transition("idle");
-    } finally {
-      busyRef.current = false;
-    }
+    void startDownload(downloadKey, () => downloadFile(messageId, url, details?.filename || (compact ? "video.mp4" : label)));
   }
 
   async function openFile() {
@@ -375,7 +339,7 @@ function FileSegment({
     : state === "opening"
       ? "正在系统文件管理器中定位…"
       : state === "saved"
-        ? `已保存到下载文件夹 · ${formatFileSize(details?.byteLength || 0)}`
+        ? `${details?.selected ? "\u5df2\u4fdd\u5b58" : "已保存到下载文件夹"} · ${formatFileSize(details?.byteLength || 0)}`
         : metadataState === "loading"
           ? "正在读取文件信息…"
           : metadataState === "failed"
@@ -385,7 +349,8 @@ function FileSegment({
               : formatFileSize(details.byteLength));
   const filename = details?.filename || label;
   if (compact) {
-    const actionLabel = state === "saved" ? "在访达中显示视频" : "下载视频";
+    const actionLabel = state !== "saved" ? "下载视频" : details?.selected
+      ? `\u5728\u6587\u4ef6\u7ba1\u7406\u5668\u4e2d\u663e\u793a ${filename}` : "在文件管理器中显示视频";
     return <>
       {error && <span role="alert" className="max-w-56 text-xs">{error}</span>}
       <button type="button" aria-label={actionLabel} title={actionLabel}
@@ -409,7 +374,7 @@ function FileSegment({
         </span>
         <span
           aria-live="polite"
-          className="block min-h-4 truncate text-2xs text-muted-foreground"
+          className="block min-h-4 whitespace-normal text-2xs text-muted-foreground"
           title={statusText}
         >
           {statusText}
@@ -511,6 +476,7 @@ export function MessageSegments({
   trailing,
 }: MessageSegmentsProps) {
   const privacy = usePrivacyMode();
+  const scope = React.useContext(DownloadScope);
   const query = highlightQuery?.trim() ?? "";
   const lastIndex = segments.length - 1;
   let mediaSlot = 0;
@@ -550,15 +516,20 @@ export function MessageSegments({
         }
 
         if (segment.kind === "video") {
-          return <MessageVideo key={segment.fid} fid={segment.fid} posterUrl={segment.posterUrl}
-            fileAction={<FileSegment kind="file" compact label="视频" url={weiboFileUrl(segment.fid)} messageId={messageId} query="" />} />;
+          const url = weiboFileUrl(segment.fid);
+          const downloadKey = JSON.stringify([scope, messageId, url]);
+          return <MessageVideo key={downloadKey} fid={segment.fid} posterUrl={segment.posterUrl}
+            fileAction={<FileSegment kind="file" compact label="视频" url={url} messageId={messageId}
+              downloadKey={downloadKey} query="" />} />;
         }
 
         if (segment.kind === "file") {
           const preceding = segments[segmentIndex - 1];
+          const downloadKey = JSON.stringify([scope, messageId, segment.url]);
           return (
             <FileSegment
-              key={`${segmentIndex}-${segment.url}`}
+              key={`${segmentIndex}-${downloadKey}`}
+              downloadKey={downloadKey}
               {...segment}
               caption={preceding?.kind === "text" && preceding.text === segment.label ? preceding : undefined}
               query={query}

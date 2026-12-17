@@ -27,6 +27,20 @@ const CREATE_DOWNLOADED_FILES_TABLE = `
  */
 type Migration = string | ((database: DatabaseSync) => void);
 
+function migrateCustomModel(database: DatabaseSync) {
+  const columns = database.prepare("pragma table_info(agent_sessions)").all();
+  if (columns.length && !columns.some(column => column.name === "custom_model")) {
+    database.exec("alter table agent_sessions add column custom_model integer not null default 0");
+  }
+}
+
+function migrateFeedScope(database: DatabaseSync) {
+  const columns = database.prepare("pragma table_info(agent_sessions)").all();
+  if (columns.length && !columns.some(column => column.name === "feed_scope")) {
+    database.exec("alter table agent_sessions add column feed_scope text");
+  }
+}
+
 /**
  * Ordered schema migrations (ADR-0003 §storage). Append only: the index of a step is its
  * version, and `schema_version` records how many of them have been applied.
@@ -161,18 +175,42 @@ const MIGRATIONS: Migration[] = [
   );`,
   migrateQuoteSources,
   migrateOutgoingQuotes,
-  (database) => {
-    const columns = database.prepare("pragma table_info(agent_sessions)").all();
-    if (columns.length && !columns.some(column => column.name === "custom_model")) {
-      database.exec("alter table agent_sessions add column custom_model integer not null default 0");
+  migrateCustomModel,
+  migrateFeedScope,
+  (db) => {
+    // Versions 15 and 16 were also used upstream for downloads and backup recovery.
+    // Recheck both Agent columns here so databases from either history converge.
+    migrateCustomModel(db);
+    migrateFeedScope(db);
+
+    // Only published downloads live in downloaded_files. Existing rows keep both
+    // columns NULL; no filesystem observations are inferred during an upgrade.
+    const columns = db.prepare("pragma table_info(downloaded_files)").all();
+    for (const name of ["operation_id", "file_identity"]) {
+      if (!columns.some((column) => column.name === name)) {
+        db.exec(`alter table downloaded_files add column ${name} text`);
+      }
     }
+    db.exec(`create table if not exists pending_downloads (
+      message_id text not null, attachment_url text not null,
+      operation_id text not null, file_identity text not null, local_path text not null,
+      primary key(message_id, attachment_url)
+    )`);
   },
-  (database) => {
-    const columns = database.prepare("pragma table_info(agent_sessions)").all();
-    if (columns.length && !columns.some(column => column.name === "feed_scope")) {
-      database.exec("alter table agent_sessions add column feed_scope text");
-    }
-  },
+  `create table if not exists backup_omissions (
+    account_id text not null, key text not null, reason text not null,
+    primary key(account_id,key)
+  );
+  create table if not exists backup_record_issues (
+    account_id text not null, conversation_key text not null, message_id text not null,
+    core integer not null, preview integer not null,
+    primary key(account_id,conversation_key,message_id)
+  );
+  create table if not exists backup_media_identity (
+    account_id text not null, conversation_key text not null, message_id text not null,
+    slot integer not null, identity text not null, reason text,
+    primary key(account_id,conversation_key,message_id,slot)
+  );`,
 ];
 
 export function resolveDatabasePath(): string {

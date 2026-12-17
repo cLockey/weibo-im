@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
-import { lstat, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import {
+  confirmDownload,
   deleteDownloadedFile,
   getDownloadedFile,
+  stageDownload,
   type DownloadedFileRecord,
-  upsertDownloadedFile,
 } from "@/server/store";
 import { InvalidParamsError, WeiboApiError } from "@/server/weibo/errors";
 import { validateFileUrl } from "./validator";
@@ -14,7 +16,11 @@ import {
   downloadDirectory,
   downloadFile,
   saveDownloadedFile,
+  type SavedFile,
 } from "./service";
+import { saveAs } from "./save-as";
+import { isSelectedDownload } from "@/server/store/downloads";
+import { fileIdentity } from "./file-identity";
 
 export interface DownloadIdentity {
   accountId?: string;
@@ -23,6 +29,7 @@ export interface DownloadIdentity {
 }
 
 export interface DownloadedAttachment {
+  selected?: true;
   byteLength: number;
   contentType: string;
   filename: string;
@@ -64,6 +71,7 @@ function validateIdentity(identity: DownloadIdentity): void {
 
 function publicAttachment(record: DownloadedFileRecord): DownloadedAttachment {
   return {
+    ...(isSelectedDownload(record) && { selected: true }),
     byteLength: record.byteLength,
     contentType: record.contentType,
     filename: record.filename,
@@ -71,6 +79,7 @@ function publicAttachment(record: DownloadedFileRecord): DownloadedAttachment {
 }
 
 function isExpectedDownloadPath(record: DownloadedFileRecord, directory: string): boolean {
+  if (isSelectedDownload(record)) return true;
   const root = path.resolve(directory);
   return path.basename(record.filename) === record.filename &&
     path.resolve(record.localPath) === path.join(root, record.filename);
@@ -78,7 +87,7 @@ function isExpectedDownloadPath(record: DownloadedFileRecord, directory: string)
 
 /**
  * Returns a record only while its exact collision-resolved path is still a regular file.
- * A stale record is removed immediately so the next render becomes downloadable again.
+ * The store checks new registrations. Preserve path-only checks for legacy rows.
  */
 export async function findValidDownload(
   identity: DownloadIdentity,
@@ -92,7 +101,7 @@ export async function findValidDownload(
     ? downloadDirectoriesForLookup(directory)
     : [directory];
   let valid = searchDirectories.some((candidate) => isExpectedDownloadPath(record, candidate));
-  if (valid) {
+  if (valid && record.operationId === null) {
     try {
       const metadata = await lstat(record.localPath);
       valid = metadata.isFile() && !metadata.isSymbolicLink();
@@ -101,7 +110,7 @@ export async function findValidDownload(
     }
   }
   if (!valid) {
-    deleteDownloadedFile(identity.messageId, identity.attachmentUrl);
+    deleteDownloadedFile(record);
     return null;
   }
   return record;
@@ -117,24 +126,67 @@ async function performDownload(
 
   const downloaded = await downloadFile(identity.attachmentUrl, sessionCookie);
   const saved = await saveDownloadedFile(downloaded, directory);
-  const record: DownloadedFileRecord = {
-    ...identity,
-    byteLength: saved.byteLength,
-    contentType: downloaded.contentType,
-    filename: saved.filename,
-    localPath: saved.localPath,
-    savedAt: Date.now(),
-  };
+  return registerDownload(identity, saved, downloaded.contentType, randomUUID());
+}
+
+function registerDownload(
+  identity: DownloadIdentity,
+  saved: SavedFile,
+  contentType: string,
+  operationId: string,
+  superseded?: DownloadedFileRecord | null,
+) {
   try {
-    upsertDownloadedFile(record, identity.accountId);
+    const fingerprint = fileIdentity(saved.identity);
+    if (!fingerprint) throw new Error("File identity unavailable");
+    const record = {
+      ...identity,
+      byteLength: saved.byteLength,
+      contentType,
+      filename: saved.filename,
+      localPath: saved.localPath,
+      savedAt: Date.now(),
+      operationId,
+      fileIdentity: fingerprint,
+    };
+    stageDownload(record, superseded);
+    confirmDownload(record, identity.accountId);
+    // Check for swaps during the second commit exactly as a fresh process would.
+    // If the conditional delete is blocked, readers still reject the mismatch.
+    const published = getDownloadedFile(identity.messageId, identity.attachmentUrl);
+    if (published?.operationId !== record.operationId) {
+      throw new Error("Download changed during confirmation");
+    }
+    return published;
   } catch {
-    // Never report a durable download when its recovery record could not be committed. The file
-    // was created by this request with exclusive-create, so rolling it back cannot remove a user
-    // file that predated the request.
-    await unlink(saved.localPath).catch(() => undefined);
-    throw new WeiboApiError("无法保存下载记录，请重试", 500, "FILE_RECORD_ERROR");
+    if (operationId.startsWith("save-as:")) {
+      throw new WeiboApiError("Cannot register selected file", 500, "FILE_TARGET_RECORD_ERROR");
+    }
+    throw new WeiboApiError("无法保存下载记录，文件可能已在下载目录中，请检查后重试", 500, "FILE_RECORD_ERROR");
   }
-  return record;
+}
+
+const activeDialogs = new Map<string, Promise<DownloadedAttachment | null>>();
+
+export function downloadAs(identity: DownloadIdentity, suggestion: string, acquireCookie: () => string) {
+  validateIdentity(identity);
+  const key = JSON.stringify([identity.accountId, identity.messageId, identity.attachmentUrl]);
+  const active = activeDialogs.get(key);
+  if (active) return active;
+  let superseded: DownloadedFileRecord | null;
+  const operation = saveAs(suggestion, async () => {
+    superseded = getDownloadedFile(identity.messageId, identity.attachmentUrl);
+    const downloaded = await downloadFile(identity.attachmentUrl, acquireCookie());
+    acquireCookie();
+    return downloaded;
+  }).then(result => {
+    if (!result) return null;
+    return publicAttachment(registerDownload(
+      identity, result.saved, result.contentType, `save-as:${randomUUID()}`, superseded,
+    ));
+  }).finally(() => activeDialogs.delete(key));
+  activeDialogs.set(key, operation);
+  return operation;
 }
 
 /** Coalesces rapid duplicate requests for one message attachment before any bytes are written. */
@@ -221,9 +273,9 @@ export function runFileManager(
     child.once("error", (error) => finish(error));
     child.once("exit", (code) => {
       // Windows Explorer often exits with code 1 after handing /select to an existing Explorer
-      // process. The attachment path was validated immediately before launch, so a successful
-      // spawn is the relevant handoff signal on Windows.
-      if (code === 0 || (spawned && (options.platform ?? process.platform) === "win32")) {
+      // process. Other exit codes and startup errors still indicate a failure.
+      const handedOff = code === 1 && spawned && (options.platform ?? process.platform) === "win32";
+      if (code === 0 || handedOff) {
         finish();
       } else {
         finish(new Error(`File manager exited with status ${code ?? "unknown"}`));

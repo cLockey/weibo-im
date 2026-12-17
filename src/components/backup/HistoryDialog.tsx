@@ -122,8 +122,26 @@ export function HistoryDialog({
               {threadNames.get(m.key) || (privacy ? "会话" : m.key)} · {!privacy && `${m.sender} · `}
               {new Date(m.time * 1000).toLocaleString()}
               {m.recalled && " · 已撤回"}
+              {m.summaryOnly && " · 仅摘要"}
             </header>
+            {m.quoteText && (
+              <blockquote className="mt-1 border-l-2 pl-2 whitespace-pre-wrap text-muted-foreground">
+                {m.quoteText}
+              </blockquote>
+            )}
             <p className="mt-1 whitespace-pre-wrap break-words">{m.text}</p>
+            {m.links.map((link, index) => (
+              <a
+                key={index}
+                href={link.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1 block break-all text-primary underline"
+              >
+                {link.title ? link.title + " · " : ""}
+                {link.url}
+              </a>
+            ))}
             {!!m.attachments.length && <OfflineFiles files={m.attachments} />}
             {m.quote && (
               <Button

@@ -1,21 +1,17 @@
 import { NextRequest } from "next/server";
-import { getServerSession } from "@/server/weibo/session";
+import { sessionForAccount } from "@/server/weibo/mutation";
 import { markConversationRead } from "@/server/weibo/service";
 import {
   parseStringId,
   parseBooleanParam,
   buildConversationKey,
 } from "@/server/weibo/validation";
-import { SessionMissingError, InvalidParamsError } from "@/server/weibo/errors";
+import { InvalidParamsError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
-  const session = getServerSession();
-  if (!session) {
-    return toErrorResponse(new SessionMissingError());
-  }
   const contentType = request.headers.get("content-type");
   if (contentType && !contentType.toLowerCase().startsWith("application/json")) {
     return toErrorResponse(new InvalidParamsError("Content-Type must be application/json"));
@@ -39,6 +35,7 @@ export async function POST(request: NextRequest) {
   try {
     const targetId = parseStringId(bodyRecord.id, "id");
     const isGroup = parseBooleanParam(bodyRecord.isGroup, "isGroup");
+    const session = sessionForAccount(bodyRecord.accountId);
 
     await markConversationRead(session.cookie, {
       id: targetId,

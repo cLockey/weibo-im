@@ -2,7 +2,8 @@ import { getDatabase } from "@/server/store/db";
 import { rasterContentType } from "@/domain/im/image-format";
 import { backupDownloadDirectory, saveDownloadedFile } from "@/server/file-download/service";
 import { type OfflineAttachment } from "@/types/im";
-import { columns, readRecord, recordQuote } from "./snapshot";
+import { columns, readRecord, recordQuote, portableAddress } from "./snapshot";
+import { storedMedia } from "./media";
 
 export function historyThreads(account: string) {
   return getDatabase()
@@ -16,24 +17,34 @@ export function historyThreads(account: string) {
 export function offlineAttachments(account: string, key: string, ids: string[]) {
   const result = new Map<string, OfflineAttachment[]>();
   if (!ids.length) return result;
-  const rows = getDatabase()
+  const db = getDatabase();
+  const rows = db
     .prepare(
-      `select message_id,slot,quality,digest,name,mime from backup_attachments
-    where account_id=? and conversation_key=? and message_id in (select value from json_each(?)) order by slot`,
+      `select ${columns} from messages
+    where account_id=? and conversation_key=? and message_id in (select value from json_each(?))
+      and exists(select 1 from backup_attachments a where a.account_id=messages.account_id and
+        a.conversation_key=messages.conversation_key and a.message_id=messages.message_id)`,
     )
     .all(account, key, JSON.stringify(ids));
   for (const row of rows) {
-    const id = String(row.message_id);
-    const files = result.get(id) ?? [];
-    files.push({
-      slot: Number(row.slot),
-      name: String(row.name),
-      mime: String(row.mime),
-      digest: String(row.digest),
-      thumbnail: row.quality === "thumbnail",
-      account,
-    });
-    result.set(id, files);
+    const record = readRecord(row);
+    if (!record) continue;
+    const files: OfflineAttachment[] = [];
+    for (const [slot, file] of storedMedia(db, account, key, record)) {
+      if (file.digest)
+        files.push({
+          slot,
+          name: String(file.name),
+          mime: String(file.mime),
+          digest: String(file.digest),
+          thumbnail: file.quality === "thumbnail",
+          account,
+        });
+    }
+    result.set(
+      record.id,
+      files.sort((a, b) => a.slot - b.slot),
+    );
   }
   return result;
 }
@@ -55,7 +66,9 @@ export function historyPage(
   }
   if (filter.query) {
     where.push(
-      "instr(lower(coalesce(preserved_text,json_extract(raw_json,'$.text'),json_extract(raw_json,'$.content'),'')),lower(?))>0",
+      `instr(lower(coalesce(preserved_text,'') || char(10) ||
+        case when json_valid(original_json) then coalesce(json_extract(original_json,'$.text'),json_extract(original_json,'$.content'),'') else '' end ||
+        char(10) || case when json_valid(raw_json) then coalesce(json_extract(raw_json,'$.text'),json_extract(raw_json,'$.content'),'') else '' end),lower(?))>0`,
     );
     args.push(filter.query);
   }
@@ -90,10 +103,22 @@ export function historyPage(
   const attachments = new Map(
     Array.from(groups, ([key, ids]) => [key, offlineAttachments(account, key, ids)]),
   );
-  const items = page.map((row) => {
-    const r = readRecord(row),
-      key = String(row.conversation_key),
+  const items = page.flatMap((row) => {
+    const r = readRecord(row);
+    if (!r) return [];
+    const key = String(row.conversation_key),
       body = r.original ?? r.message;
+    const links = (body.url_objects ?? []).flatMap((card) => {
+      const article = card.object?.object;
+      const url = [
+        article?.target_url,
+        card.info?.url_long,
+        article?.url,
+        card.url_ori,
+        card.info?.url_short,
+      ].find((value) => value && /^https?:\/\//i.test(value) && URL.canParse(value));
+      return url ? [{ url: portableAddress(url), title: card.info?.title || article?.display_name }] : [];
+    });
     return {
       key,
       id: r.id,
@@ -107,11 +132,14 @@ export function historyPage(
         body.sender_id ||
         "",
       recalled: r.recalled,
+      summaryOnly: r.summaryOnly,
+      links,
+      quoteText: body.source_msg?.text || body.source_msg?.content,
       quote: recordQuote(r) ?? r.outgoingQuote ?? null,
       attachments: attachments.get(key)?.get(r.id) ?? [],
     };
   });
-  return { items, next: rows.length > 50 ? String(offset + items.length) : null };
+  return { items, next: rows.length > 50 ? String(offset + page.length) : null };
 }
 export type HistoryPage = ReturnType<typeof historyPage>;
 

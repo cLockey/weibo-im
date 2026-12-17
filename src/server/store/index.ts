@@ -46,6 +46,7 @@ export type { AgentSessionPatch } from "./agent-sessions";
 export {
   deleteDownloadedFile,
   getDownloadedFile,
-  upsertDownloadedFile,
+  stageDownload,
+  confirmDownload,
 } from "./downloads";
 export type { DownloadedFileRecord } from "./downloads";
