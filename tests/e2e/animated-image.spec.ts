@@ -178,6 +178,9 @@ for (const format of animationFormats) {
     });
     await composer.getByRole("button", { name: "发送", exact: true }).click();
     await expect.poll(() => uploads.length).toBe(2);
+    // The route records bytes before the editor receives the response and clears the draft.
+    await expect(composer.getByRole("listitem")).toHaveCount(0);
+    await expect(editor).toBeEditable();
     // Chromium's native Copy image supplies a rendered PNG alongside the WebIM source in HTML.
     let originalRequests = 0;
     await page.route("**/api/message-image?*fid%3D9988*", async route => {

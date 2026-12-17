@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } from "react";
 import { parseMessageTextRuns } from "@/domain/im/emoticon";
-import { pastedOriginalImage } from "@/client/im/image-actions";
+import { pastedImage } from "@/client/im/image-actions";
 
 /** WebKit inserts block wrappers for Return and a trailing placeholder BR on empty lines. */
 function editorText(parent: Node, ignoreFinalBreak = true): string {
@@ -50,7 +50,7 @@ function selectionWithin(editor: HTMLElement): Range | null {
 }
 
 /** Keep picker insertion, paste, and replacement in the native editing undo history. */
-function insertDraftText(source: string) {
+function insertDraftText(source: string, mode: "text" | "caption" = "text") {
   const text = source.replace(/\r\n?/g, "\n");
   const editor = document.activeElement;
   if (!(editor instanceof HTMLElement) || !editor.isContentEditable) return;
@@ -65,7 +65,7 @@ function insertDraftText(source: string) {
   }
   const content = document.createElement("div");
   content.append(draftFragment(text, trailingPlaceholder));
-  if (!content.querySelector("img")) {
+  if (mode === "text" && !content.querySelector("img")) {
     document.execCommand("insertText", false, text);
   } else {
     // Paste only locally-created images and escaped text, never clipboard HTML.
@@ -181,12 +181,13 @@ export function ComposerEditor({ ref, value, readOnly, shortcut, enterMode, onCh
         onPaste={event => {
           event.preventDefault();
           if (readOnly) return;
-          const original = event.clipboardData.files.length <= 1
-            ? pastedOriginalImage(event.clipboardData.getData("text/html")) : undefined;
-          if (original instanceof File) onFiles([original]);
-          else if (original && (!event.clipboardData.files.length || event.clipboardData.files[0].type === "image/png"))
-            onWeiboImage(original.fid);
-          else if (event.clipboardData.files.length) onFiles(event.clipboardData.files);
+          const image = pastedImage(event.clipboardData);
+          if (image) {
+            // Insert the whole caption as one edit before any asynchronous image work.
+            if (image.caption) insertDraftText(image.caption, "caption");
+            if (image.attachment instanceof File) onFiles([image.attachment]);
+            else onWeiboImage(image.attachment.fid);
+          } else if (event.clipboardData.files.length) onFiles(event.clipboardData.files);
           else {
             // Native insertText with an empty string deletes the current selection.
             const text = event.clipboardData.getData("text/plain");
