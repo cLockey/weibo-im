@@ -12,7 +12,6 @@ import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "node:
 import { NextRequest } from "next/server";
 import { GET as metadataRoute, POST as saveRoute } from "@/app/api/file/route";
 import {
-  fileManagerCommand,
   revealRecordedAttachment,
   runFileManager,
 } from "@/server/file-download/download-records";
@@ -21,8 +20,10 @@ import { decodeAttachment } from "@/server/file-download/raw-response";
 import { validateFileRedirectUrl, validateFileUrl } from "@/server/file-download/validator";
 import { fileIdentity } from "@/server/file-download/file-identity";
 import * as store from "@/server/store";
+import { revealInExplorer } from "@/server/file-download/windows-reveal";
 import { saveDialog } from "@/server/file-download/save-dialog";
 
+vi.mock("@/server/file-download/windows-reveal", () => ({ revealInExplorer: vi.fn() }));
 vi.mock("@/server/file-download/save-dialog", () => ({ saveDialog: vi.fn() }));
 const dialog = vi.mocked(saveDialog);
 
@@ -82,6 +83,7 @@ function saveRequest({
 }
 
 afterEach(() => {
+  vi.mocked(revealInExplorer).mockReset();
   vi.useRealTimers();
   vi.unstubAllEnvs();
   store.resetStoreForTests();
@@ -144,10 +146,29 @@ describe("desktop save as", () => {
     for (const platform of ["darwin", "win32"] as const) {
       const run = vi.fn().mockResolvedValue(undefined);
       await revealRecordedAttachment({ messageId: "9201", attachmentUrl: attachment }, { run, platform });
-      const expected = fileManagerCommand(target, platform);
-      expect(run).toHaveBeenCalledWith(expected.command, expected.args);
+      if (platform === "win32") {
+        expect(revealInExplorer).toHaveBeenCalledWith(target);
+        expect(run).not.toHaveBeenCalled();
+      } else {
+        expect(run).toHaveBeenCalledWith("open", ["-R", target]);
+      }
     }
     expect(dialog).toHaveBeenCalledTimes(3);
+  });
+
+  it("requires Explorer selection and preserves a valid record after a failed reveal", async () => {
+    const { target } = setup();
+    dialog.mockResolvedValueOnce(target);
+    requestMock.mockResolvedValueOnce(new Response("reveal bytes"));
+    expect((await save()).ok).toBe(true);
+    const identity = { messageId: "9201", attachmentUrl: attachment };
+    const reveal = () => revealRecordedAttachment(identity, { platform: "win32" });
+    vi.mocked(revealInExplorer).mockRejectedValueOnce(new Error("No selection"));
+    await expect(reveal()).rejects.toMatchObject({ errorCode: "FILE_REVEAL_ERROR" });
+    expect(store.getDownloadedFile("9201", attachment)?.localPath).toBe(target);
+    await expect(reveal()).resolves.toMatchObject({ filename: path.basename(target) });
+    expect(revealInExplorer).toHaveBeenCalledWith(target);
+    expect(dialog).toHaveBeenCalledTimes(1);
   });
 
   it("retires an equal-length previous download and replaces a longer file", async () => {
@@ -707,39 +728,7 @@ describe("file attachment download boundary", () => {
     expect(await stale.json()).toEqual({ ok: true, file: null, download: null });
   });
 
-  it("uses fixed Finder and Explorer selection commands without a shell or client path", async () => {
-    vi.stubEnv("WEIBO_COOKIE", "SUB=synthetic-download-cookie");
-    const specialPath = "/Users/test/Downloads/中文 report & final (1).zip";
-    expect(fileManagerCommand(specialPath, "darwin")).toEqual({
-      command: "open",
-      args: ["-R", specialPath],
-    });
-    expect(fileManagerCommand("C:\\Users\\test\\Downloads\\中文 report, & final (1).zip", "win32"))
-      .toEqual({
-        command: "explorer.exe",
-        args: ["/select,C:\\Users\\test\\Downloads\\中文 report, & final (1).zip"],
-      });
-
-    const directory = temporaryDownloadDirectory();
-    requestMock.mockResolvedValue(new Response("reveal bytes", {
-      headers: {
-        "content-type": "application/zip",
-        "content-disposition": "attachment; filename=reveal.zip",
-      },
-    }));
-    await saveRoute(saveRequest());
-    const run = vi.fn().mockResolvedValue(undefined);
-    await expect(revealRecordedAttachment(
-      { messageId: "9201", attachmentUrl: attachment },
-      { directory, platform: "win32", run }
-    )).resolves.toMatchObject({ filename: "reveal.zip" });
-    expect(run).toHaveBeenCalledWith(
-      "explorer.exe",
-      [`/select,${path.join(directory, "reveal.zip")}`]
-    );
-  });
-
-  it("hands a long-lived Explorer process off within a bounded startup window", async () => {
+  it("hands a long-lived Finder process off within a bounded startup window", async () => {
     vi.useFakeTimers();
     class FakeChild extends EventEmitter {
       kill = vi.fn(() => true);
@@ -748,8 +737,8 @@ describe("file attachment download boundary", () => {
     const child = new FakeChild();
     const start = vi.fn(() => child);
     const outcome = runFileManager(
-      "explorer.exe",
-      ["/select,C:\\Users\\test\\Downloads\\中文 report, & final (1).zip"],
+      "open",
+      ["-R", "/Users/test/Downloads/中文 report, & final (1).zip"],
       { handoffMs: 50, start: start as never }
     );
     child.emit("spawn");
@@ -757,8 +746,8 @@ describe("file attachment download boundary", () => {
 
     await expect(outcome).resolves.toBeUndefined();
     expect(start).toHaveBeenCalledWith(
-      "explorer.exe",
-      ["/select,C:\\Users\\test\\Downloads\\中文 report, & final (1).zip"],
+      "open",
+      ["-R", "/Users/test/Downloads/中文 report, & final (1).zip"],
       { shell: false, stdio: "ignore", windowsHide: true }
     );
     expect(child.unref).toHaveBeenCalledOnce();
