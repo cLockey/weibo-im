@@ -1,10 +1,11 @@
+import { historyProgress } from "@/server/store/history-state";
 import { mergeMessages } from "@/domain/im/message";
 import type { ConversationKey } from "@/types/api";
 import { offlineAttachments } from "@/server/backup/history";
 import { adoptCookieNamespaces, findRangeContaining, listRanges, messageOrdFromId } from "@/server/store";
 import { selectNeighbors, storedMessage } from "@/server/store/messages";
 import type { ServerSession } from "@/server/weibo/session";
-import { fetchAndStorePage, visibleMessage } from "./read-through";
+import { fetchAndStorePage, visibleMessage } from "./history";
 
 const SIDE = 24;
 
@@ -84,9 +85,10 @@ export async function readTimeline(session: ServerSession, key: ConversationKey,
     if (attachments) message.offlineAttachments = attachments;
     return [message];
   });
+  const stalled = historyProgress(account, key)?.stalled_at === first.messageId;
   return {
     messages: mergeMessages([], messages),
-    older: !range?.reachedStart || first.ord > range.minOrd ? first.messageId : null,
+    older: !stalled && (!range?.reachedStart || first.ord > range.minOrd) ? first.messageId : null,
     newer: last.ord < (range?.maxOrd ?? ord) || nextRange() ? last.messageId : null,
   };
 }

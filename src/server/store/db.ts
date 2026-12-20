@@ -190,6 +190,36 @@ const MIGRATIONS: Migration[] = [
     slot integer not null, identity text not null, reason text,
     primary key(account_id,conversation_key,message_id,slot)
   );`,
+  // Version 17 keeps the original messages. Only page evidence is rebuilt.
+  database => {
+    database.exec(`
+      create table if not exists archive_progress (
+        account_id text not null, conversation_key text not null,
+        captured text not null, head text, cursor text, stalled_head text,
+        primary key(account_id, conversation_key)
+      );
+      create table if not exists history_progress (
+        account_id text not null, conversation_key text not null,
+        head text, pause_at text, stalled_at text,
+        target integer, cursor text, stop text check(stop in ('budget','crossed','stalled')),
+        primary key(account_id,conversation_key)
+      );
+    `);
+    // Some early sync_state-only installations have no history tables.
+    if (!database.prepare("select 1 from sqlite_master where name='message_ranges'").get()) return;
+    database.exec(`
+      create table if not exists message_ranges_v16 as select * from message_ranges where 0;
+      insert into message_ranges_v16 select * from message_ranges;
+      delete from message_ranges;
+      create index if not exists messages_by_date on messages(account_id,conversation_key,time,message_ord);
+      create trigger if not exists invalidate_history_delete after delete on messages begin
+        delete from message_ranges where account_id=old.account_id and conversation_key=old.conversation_key
+          and old.message_ord between min_ord and max_ord;
+        delete from history_progress where account_id=old.account_id and conversation_key=old.conversation_key;
+        delete from archive_progress where account_id=old.account_id and conversation_key=old.conversation_key;
+      end;
+    `);
+  },
 ];
 
 export function resolveDatabasePath(): string {
@@ -318,10 +348,10 @@ export function resetStoreForTests(): void {
   globals.migrationVersion = 0;
   globals.transactionDepth = 0;
   globals.lastFetchMs.clear();
+  delete globals.historyLanes;
   delete globals.historyRefreshFailure;
   globals.inflight.clear();
   globals.backfills.clear();
-  globals.backfillQueue = Promise.resolve();
   getDatabase();
 }
 

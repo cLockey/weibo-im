@@ -59,6 +59,7 @@ function temporaryDownloadDirectory(): string {
 }
 
 function saveRequest({
+  accountId,
   host = "localhost",
   origin = "http://localhost",
   requestUrl = "http://localhost/api/file",
@@ -66,6 +67,7 @@ function saveRequest({
   messageId = "9201",
   url = attachment,
 }: {
+  accountId?: string;
   host?: string;
   origin?: string | null;
   requestUrl?: string;
@@ -78,7 +80,7 @@ function saveRequest({
   return new NextRequest(requestUrl, {
     method: "POST",
     headers,
-    body: JSON.stringify({ action, messageId, url }),
+    body: JSON.stringify({ action, accountId, messageId, url }),
   });
 }
 
@@ -104,6 +106,18 @@ describe("desktop save as", () => {
     return { target, selected, defaults };
   }
   const save = (messageId = "9201") => saveRoute(saveRequest({ action: "saveAs", messageId }));
+
+  it("rejects stale account metadata, download and reveal before accessing a file", async () => {
+    setup();
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "21");
+    const query = new URLSearchParams({ accountId: "uid:22", messageId: "9201", url: attachment });
+    expect((await metadataRoute(new NextRequest("http://localhost/api/file?" + query))).status).toBe(409);
+    for (const action of ["saveAs", "download", "reveal"]) {
+      expect((await saveRoute(saveRequest({ action, accountId: "uid:22" }))).status).toBe(409);
+    }
+    expect(dialog).not.toHaveBeenCalled();
+    expect(requestMock).not.toHaveBeenCalled();
+  });
 
   it("cancels before transfer and ignores paths and replacement flags supplied over HTTP", async () => {
     const { target, defaults } = setup();
@@ -656,7 +670,7 @@ describe("file attachment download boundary", () => {
     expect(readFileSync(path.join(directory, "other"), "utf8")).toBe("other");
   });
 
-  it("isolates superseded confirmations and late rollbacks even for identical paths and times", () => {
+  it("isolates superseded confirmations and late rollbacks even for identical paths and times", async () => {
     const localPath = path.join(temporaryDownloadDirectory(), "sample.txt");
     writeFileSync(localPath, "saved", { flag: "wx" });
     const first = {
@@ -670,6 +684,11 @@ describe("file attachment download boundary", () => {
     expect(() => store.confirmDownload(first, "uid:1")).toThrow();
     expect(store.getDownloadedFile("9201", attachment)).toBeNull();
     store.confirmDownload(second, "uid:2");
+    vi.stubEnv("WEIBO_COOKIE", "SUB=fixture");
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "1");
+    const query = new URLSearchParams({ messageId: "9201", url: attachment, statusOnly: "1", accountId: "uid:1" });
+    const status = await metadataRoute(new NextRequest("http://localhost/api/file?" + query));
+    expect(await status.json()).toMatchObject({ ok: true, download: null });
     expect(() => store.confirmDownload(first, "uid:1")).toThrow();
     expect(() => store.stageDownload(first)).toThrow();
     store.deleteDownloadedFile(first);

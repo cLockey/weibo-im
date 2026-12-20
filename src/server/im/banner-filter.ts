@@ -1,3 +1,4 @@
+import { historyRequest } from "./history-queue";
 import {
   bannerCategories, emptyBannerFilter, filterableBanner, hidesBanner, knownBanner,
   type BannerExample, type BannerFilter,
@@ -103,7 +104,7 @@ async function inspectUnread(session: ServerSession, contact: WeiboContact, filt
   let head: RawWeiboMsg | undefined;
   const seen = new Set<string>();
   for (;;) {
-    const page = await fetchBannerHistory(session.cookie, group, cursor);
+    const page = await historyRequest(session.accountId, () => fetchBannerHistory(session.cookie, group, cursor), true);
     if (cursor === "0") {
       boundary = page.readMid;
       if (limit && boundary === null) throw new UpstreamProtocolError("群历史缺少已读位置");

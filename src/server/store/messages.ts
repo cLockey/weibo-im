@@ -350,3 +350,14 @@ export async function searchPreservedTextAsync(
   const rows = await (searchFileDatabase(searchQuery) ?? querySearchRows(searchQuery));
   return rows.map(toSearchHit);
 }
+
+/** Unix seconds, [start, end). IDs break ties without rounding through Number. */
+export function selectHistoryDates(account: string, key: string, start: number, end: number) {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start)
+    throw new RangeError("Invalid history interval");
+  const query = getDatabase().prepare(`select ${SELECT_COLUMNS} from messages
+    where account_id=? and conversation_key=? and time>=? and time<?
+    order by time, message_ord`);
+  query.setReadBigInts(true);
+  return (query.all(account, key, start, end) as unknown as RawMessageRecord[]).map(toStoredRow);
+}

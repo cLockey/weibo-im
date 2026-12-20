@@ -84,7 +84,7 @@ export async function findValidDownload(
   directory = downloadDirectory()
 ): Promise<DownloadedFileRecord | null> {
   validateIdentity(identity);
-  const record = getDownloadedFile(identity.messageId, identity.attachmentUrl);
+  const record = getDownloadedFile(identity.messageId, identity.attachmentUrl, undefined, identity.accountId);
   if (!record) return null;
 
   let valid = isExpectedDownloadPath(record, directory);

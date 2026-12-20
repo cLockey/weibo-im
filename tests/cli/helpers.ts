@@ -8,6 +8,7 @@ export interface RecordedRequest {
   method: string;
   pathname: string;
   query: Record<string, string>;
+  body: Buffer;
 }
 
 export interface MockRoute {
@@ -55,31 +56,38 @@ export async function startMockServer(
     requestUrl.searchParams.forEach((value, key) => {
       query[key] = value;
     });
-    const recorded: RecordedRequest = {
-      method: request.method ?? "GET",
-      pathname: requestUrl.pathname,
-      query,
-    };
-    requests.push(recorded);
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      const recorded: RecordedRequest = {
+        method: request.method ?? "GET",
+        pathname: requestUrl.pathname,
+        query,
+        body: Buffer.concat(chunks),
+      };
+      requests.push(recorded);
 
-    const callIndex = callCounts.get(recorded.pathname) ?? 0;
-    callCounts.set(recorded.pathname, callIndex + 1);
+      const callIndex = callCounts.get(recorded.pathname) ?? 0;
+      callCounts.set(recorded.pathname, callIndex + 1);
 
-    const route = resolveRoute(recorded, callIndex, routes, options.health);
-    if (route === undefined) {
-      response.writeHead(404, { "content-type": "application/json" });
-      response.end(JSON.stringify({ ok: false, error: { code: "NOT_FOUND", message: "no route" } }));
-      return;
-    }
+      const route = resolveRoute(recorded, callIndex, routes, options.health);
+      if (route === undefined) {
+        response.writeHead(404, { "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: false, error: { code: "NOT_FOUND", message: "no route" } }));
+        return;
+      }
 
-    const status = route.status ?? 200;
-    const headers = { "content-type": "application/json", ...(route.headers ?? {}) };
-    response.writeHead(status, headers);
-    if (route.body !== undefined) {
-      response.end(route.body);
-      return;
-    }
-    response.end(JSON.stringify(route.json ?? {}));
+      const status = route.status ?? 200;
+      const headers = { "content-type": "application/json", ...(route.headers ?? {}) };
+      response.writeHead(status, headers);
+      if (route.body !== undefined) {
+        response.end(route.body);
+        return;
+      }
+      response.end(JSON.stringify(route.json ?? {}));
+    });
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

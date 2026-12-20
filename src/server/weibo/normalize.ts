@@ -1,7 +1,7 @@
 import { WeiboContact, WeiboMessage, WeiboUser, WeiboUrlObject, WeiboBulletin } from "@/types/im";
 import { classifyMessage, isBroadcastNotice, recallTombstoneText } from "@/domain/im/message-kind";
 import { isImageAttachment } from "@/domain/im/message-content";
-import { isMessageMention, resolveImageUrl, VIDEO_MEDIA_TYPE } from "@/domain/im/message";
+import { attachmentIds, isMessageMention, resolveImageUrl, VIDEO_MEDIA_TYPE } from "@/domain/im/message";
 import { isArchivableContactType } from "@/domain/im/conversation";
 import { canonicalizePublicAvatarUrl } from "@/domain/im/avatar";
 import { nativeAirborneNotice, readGroupNotices } from "./group-notices";
@@ -210,7 +210,7 @@ export function normalizeMessage(rawMessage: RawWeiboMsg, ownUserId?: string): W
     recipient_id: recipientIdNumber,
     media_type: rawMessage.media_type,
     ...(rawMessage.is_redenvelope === 1 ? { is_redenvelope: 1 } : {}),
-    fids: rawMessage.fids,
+    fids: attachmentIds(rawMessage),
     ...(pic_infos ? { pic_infos } : {}),
     ...(rawMessage.media_type === VIDEO_MEDIA_TYPE && rawMessage.annotations?.video_pic_fid
       ? { annotations: { video_pic_fid: rawMessage.annotations.video_pic_fid } } : {}),

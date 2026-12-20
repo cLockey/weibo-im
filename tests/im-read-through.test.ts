@@ -1,3 +1,9 @@
+import { lookupQuote } from "@/server/im/quote-lookup";
+import { applyBannerFilters, saveBannerFilter } from "@/server/im/banner-filter";
+import { emptyBannerFilter } from "@/domain/im/banner-filter";
+import { normalizeMessage } from "@/server/weibo/normalize";
+import { cachedHistory, traceHistory, archiveGroupPage } from "@/server/im/history";
+import { historyRequest } from "@/server/im/history-queue";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -221,10 +227,8 @@ describe("cookie namespace adoption", () => {
     expect(result.upstream.status).toBe("unreachable");
     expect(listStoredContacts(SESSION.accountId).map((row) => row.conversationKey)).toEqual(["group:2"]);
     expect(countMessages(SESSION.accountId, KEY)).toBe(3);
-    // Overlapping complete intervals are one interval, and the start of the conversation survives.
-    expect(listRanges(SESSION.accountId, KEY)).toEqual([
-      { minOrd: messageOrdFromId("1001"), maxOrd: messageOrdFromId("1003"), reachedStart: true },
-    ]);
+    // Adopt message content, never the legacy namespace's completeness claim.
+    expect(listRanges(SESSION.accountId, KEY)).toEqual([]);
     const merged = getDatabase()
       .prepare("select preserved_text, is_recalled, first_seen_at, last_seen_at from messages where account_id = ? and message_id = '1002'")
       .get(SESSION.accountId);
@@ -347,7 +351,7 @@ describe("latest page read-through", () => {
       expect(ids(hits.map(hit => hit.message)).sort()).toEqual(["1001", "1002", "1003"]);
     }
 
-    // Existing installs already stored the raw rows and marked this range complete.
+    // A short page can pause interactive paging without certifying completeness.
     const offline = installUpstream([], { status: 503 });
     const cached = await readMessages(SESSION, { ...scope, before: "1004", count: 20 });
     expect(offline.calls).toHaveLength(0);
@@ -493,7 +497,7 @@ describe("older page coverage", () => {
       await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 5 });
       await settleBackfillsForTests();
       expect(listRanges(SESSION.accountId, KEY)).toEqual([
-        { minOrd: BigInt(1001), maxOrd: BigInt(1010), reachedStart: true },
+        { minOrd: BigInt(1001), maxOrd: BigInt(1010), reachedStart: false },
       ]);
 
       // A cursor the store has never seen must not pin the interval to it.
@@ -519,7 +523,7 @@ describe("older page coverage", () => {
       expect(afterBackfill[0]).toEqual({
         minOrd: BigInt(1001),
         maxOrd: BigInt(1010),
-        reachedStart: true,
+        reachedStart: false,
       });
       expect(afterBackfill[1]).toEqual({
         minOrd: BigInt(1036),
@@ -619,7 +623,7 @@ describe("asynchronous backfill", () => {
 
     expect(countMessages(SESSION.accountId, KEY)).toBe(10);
     expect(listRanges(SESSION.accountId, KEY)).toEqual([
-      { minOrd: BigInt(1001), maxOrd: BigInt(1010), reachedStart: true },
+      { minOrd: BigInt(1001), maxOrd: BigInt(1010), reachedStart: false },
     ]);
     // Latest page plus two backfill pages; the walk stops as soon as upstream returns a short page.
     expect(upstream.messageCalls()).toHaveLength(3);
@@ -663,8 +667,12 @@ describe("sync freshness", () => {
 
     // Exactly what a restart does: the process-wide clock is gone, the database file is not.
     storeGlobals().lastFetchMs.clear();
+    // A successful refresh can replace the persisted timestamp across a second boundary.
+    advanceClock(5000);
+    installUpstream(makeHistory(3), { status: 503 });
 
     const after = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
+    expect(after.upstream.status).toBe("unreachable");
     expect(after.upstream.fetchedAt).toBe(before.upstream.fetchedAt);
   });
 
@@ -761,6 +769,8 @@ describe("recall handling across reads", () => {
       const result = await readMessages(SESSION, { id: "101", isGroup: true, before: null, count: 20 });
       expect(result.messages[0].isRecalled).toBe(true);
       expect(result.messages[0].content).toBe("message-1001");
+      const dated = cachedHistory(SESSION, { id: "101", isGroup: true }, 1700000001, 1700000002);
+      expect(dated.messages).toMatchObject([{ isRecalled: true, content: "message-1001" }]);
       expect(result.messages[0]).toMatchObject({ hasRecallArchive: true, media_type: 5, fids: ["98765"], isSelf: true });
       expect(result.messages[1]).toMatchObject({ hasRecallArchive: false, recallNotice: "对方撤回了一条消息" });
       expect(
@@ -1084,5 +1094,273 @@ describe("contacts read-through", () => {
   it("propagates the failure when the mirror is still empty", async () => {
     installUpstream([], { status: 503 });
     await expect(readContacts(SESSION)).rejects.toMatchObject({ errorCode: "UPSTREAM_ERROR" });
+  });
+});
+
+it("resumes an interrupted gap despite an overlapping fresh head", async () => {
+  seed(["1001"]);
+  mergeRange(SESSION.accountId, KEY, { minOrd: BigInt(1001), maxOrd: BigInt(1001), reachedStart: false });
+  const params = { id: "101", isGroup: true, before: null, count: 5 };
+  const history = makeHistory(15);
+  installUpstream(history);
+  vi.mocked(fetch).mockImplementationOnce(async () => Response.json({ messages: history.slice(-5) }))
+    .mockRejectedValueOnce(new Error("offline"));
+  await readMessages(SESSION, params);
+  await settleBackfillsForTests();
+  expect(listRanges(SESSION.accountId, KEY)).toHaveLength(2);
+  storeGlobals().lastFetchMs.clear();
+  await readMessages(SESSION, params);
+  await settleBackfillsForTests();
+  expect(countMessages(SESSION.accountId, KEY)).toBe(15);
+});
+
+describe("history evidence", () => {
+  const group = { id: "101", isGroup: true };
+  const direct = { ...group, isGroup: false };
+  const start = 1700000000;
+
+  it("crosses the entire start second, excludes end, and keeps cache reads local", async () => {
+    const history = makeHistory(24).map((row, i) => ({
+      ...row, time: start + (i === 0 ? -1 : i === 23 ? 1 : 0),
+    }));
+    const upstream = installUpstream(history);
+    const result = await traceHistory(SESSION, direct, start);
+    expect(result).toMatchObject({ coverage: "unknown", stop: "crossed" });
+    expect(upstream.calls.map(url => url.searchParams.get("max_id"))).toEqual(["0", "1005"]);
+    expect(ids(cachedHistory(SESSION, direct, start, start + 1).messages)).toEqual(ids(history.slice(1, -1)));
+    expect(cachedHistory(SESSION, group, start, start + 1).messages).toEqual([]);
+    expect(cachedHistory({ ...SESSION, accountId: "uid:2" }, direct, start, start + 1).messages).toEqual([]);
+    expect(cachedHistory(SESSION, direct, start, start).messages).toEqual([]);
+    expect(upstream.calls).toHaveLength(2);
+  });
+
+  it("deduplicates unordered pages and stops on repeated anchors or an empty page", async () => {
+    const [a, b] = makeHistory(2);
+    const upstream = installUpstream([]);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ messages: [a,b,a] }))
+      .mockResolvedValueOnce(Response.json({ messages: [a] }));
+    expect(await traceHistory(SESSION, group, start)).toMatchObject({ stop: "stalled", cursor: a.id });
+    expect(countMessages(SESSION.accountId, KEY)).toBe(2);
+    expect(await traceHistory(SESSION, group, start)).toMatchObject({ stop: "stalled", coverage: "unknown" });
+    expect(upstream.calls).toHaveLength(1);
+  });
+
+  it("rolls back page data and freshness when interval persistence fails", async () => {
+    installUpstream(makeHistory(3));
+    getDatabase().exec("create trigger fail_range before insert on message_ranges begin select raise(abort,'range failed'); end");
+    await expect(traceHistory(SESSION, group, start)).rejects.toThrow("range failed");
+    expect(countMessages(SESSION.accountId, KEY)).toBe(0);
+    expect(storeGlobals().lastFetchMs.size).toBe(0);
+  });
+
+  it("resumes a pinned group burst after reopening even if newer messages arrived", async () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "history-"));
+    vi.stubEnv("WEIBO_IM_DB", path.join(temp, "store.sqlite"));
+    resetStoreForTests();
+    try {
+      const history = makeHistory(80);
+      const upstream = installUpstream(history);
+      await archiveGroupPage(SESSION, "101", BigInt(1001), false);
+      await archiveGroupPage(SESSION, "101", BigInt(1065), false);
+      resetStoreForTests();
+      await archiveGroupPage(SESSION, "101", BigInt(1080), false);
+      expect(upstream.calls[1].searchParams.get("max_mid")).toBe("1017");
+      await archiveGroupPage(SESSION, "101", BigInt(1080), false);
+      expect(countMessages(SESSION.accountId, KEY)).toBe(80);
+    } finally {
+      vi.unstubAllEnvs();
+      resetStoreForTests();
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it("prioritizes interactive reads and spaces starts per account", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const request = (label: string, background = false) =>
+        historyRequest("account", async () => calls.push(label), background);
+      const pending = Promise.all([request("first"), request("archive", true), request("visible")]);
+      await vi.advanceTimersByTimeAsync(149);
+      expect(calls).toEqual(["first"]);
+      await vi.advanceTimersByTimeAsync(151);
+      await pending;
+      expect(calls).toEqual(["first", "visible", "archive"]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stops on 429 across threads without holding a different account", async () => {
+    useFrozenClock();
+    try {
+      const upstream = installUpstream([], { status: 429 });
+      await expect(traceHistory(SESSION, group, start)).rejects.toThrow();
+      await expect(traceHistory(SESSION, direct, start)).rejects.toMatchObject({ statusCode: 429 });
+      expect(upstream.calls).toHaveLength(1);
+      const restored = installUpstream([]);
+      await traceHistory({ ...SESSION, accountId: "uid:2" }, direct, start);
+      advanceClock(30001);
+      await traceHistory(SESSION, direct, start);
+      expect(restored.calls).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+it("keeps a concurrent live snapshot separate from a date walk and ignores legacy age", async () => {
+  const thread = { id: "101", isGroup: true };
+  const history = makeHistory(100);
+  seed(["1"], { time: 1 });
+  const upstream = installUpstream(history, { contacts: [{
+    user: { id: "101", type: 2, name: "test" }, message: makeHistory(1, 200)[0], unread_count: 1,
+  }] });
+  let resume!: () => void;
+  const paused = new Promise<void>(resolve => { resume = resolve; });
+  vi.mocked(fetch).mockImplementationOnce(async () => {
+    await paused;
+    return Response.json({ messages: history.slice(-50) });
+  });
+  const walk = traceHistory(SESSION, thread, 1700000020);
+  await readContacts(SESSION);
+  resume();
+  expect(await walk).toMatchObject({ stop: "crossed", coverage: "unknown" });
+  expect(upstream.messageCalls().map(url => url.searchParams.get("max_mid"))).toEqual(["1051"]);
+  expect(cachedHistory(SESSION, thread, 0, 1800000000).gaps).toEqual([{ after: "1100", before: "1200" }]);
+});
+
+it("migrates old ranges to unverified cache without discarding local text", () => {
+  seed(["1001", "1100"]);
+  mergeRange(SESSION.accountId, KEY, { minOrd: BigInt(1001), maxOrd: BigInt(1100), reachedStart: true });
+  getDatabase().exec("update schema_version set version=16");
+  storeGlobals().migrationVersion = 16;
+  const result = cachedHistory(SESSION, { id: "101", isGroup: true }, 0, 1800000000);
+  expect(result.intervals).toEqual([]);
+  expect(ids(result.messages)).toEqual(["1001", "1100"]);
+  expect(result.coverage).toBe("unknown");
+});
+
+it("will not advance the history window into a lower interval on a stalled page", async () => {
+  seed(["1001", "1010"]);
+  for (const id of [1001, 1010]) {
+    mergeRange(SESSION.accountId, KEY, { minOrd: BigInt(id), maxOrd: BigInt(id), reachedStart: true });
+  }
+  const upstream = installUpstream(makeHistory(1, 10));
+  const result = await readMessages(SESSION, { id: "101", isGroup: true, before: "1010", count: 5 });
+  expect(upstream.calls).toHaveLength(1);
+  expect(result.messages).toEqual([]);
+  expect(result.nextCursor).toBeNull();
+  expect(result.hasMore).toBe(true);
+  expect(listRanges(SESSION.accountId, KEY)).toHaveLength(2);
+});
+
+describe("history scheduling at the WebIM request boundary", () => {
+  it("serializes polling, scrolling, dates, quote detail, banners and archive across threads", async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = Date.now();
+      const calls: [number, string | null, string | null][] = [];
+      let active = 0;
+      let peak = 0;
+      const row = makeHistory(1)[0];
+      vi.stubGlobal("fetch", async (input: string) => {
+        const url = new URL(input);
+        const q = url.searchParams;
+        calls.push([Date.now() - origin, q.get("uid") ?? q.get("id"), q.get("count")]);
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, calls.length === 1 ? 220 : 10));
+        active--;
+        if (url.pathname.endsWith("/query_message.json")) return Response.json({});
+        return Response.json(q.has("uid") ? { direct_messages: [row] } : { messages: [row], last_read_mid: "0" });
+      });
+      saveBannerFilter(SESSION.accountId, "106", { enabled: true, keys: ["known:luck"] }, emptyBannerFilter);
+      const direct = { id: "101", isGroup: false };
+      const pending = Promise.all([
+        readLatestMessages(SESSION, direct),
+        readLatestMessages(SESSION, direct),
+        archiveGroupPage(SESSION, "102", BigInt(row.id), true),
+        readMessages(SESSION, { id: "103", isGroup: true, before: "2000", count: 100 }),
+        traceHistory(SESSION, { id: "104", isGroup: false }, row.time + 1),
+        lookupQuote(SESSION, "group:105", row.id, true, true, new AbortController().signal),
+        applyBannerFilters(SESSION, [{
+          user: { id: "106", name: "test", type: 2, verified: false, profile_image_url: "" },
+          message: normalizeMessage({ ...row }), unread_count: 1,
+        }]),
+      ]);
+      await vi.advanceTimersByTimeAsync(1500);
+      await pending;
+      expect(peak).toBe(1);
+      expect(calls).toEqual([
+        [0, "101", "20"], [220, "103", "50"], [370, "104", "20"],
+        [520, "105", "20"], [670, "105", null], [820, "102", "50"], [970, "106", "50"],
+      ]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stops queued reads on rate limits, caps exponential backoff and resets after success", async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = Date.now();
+      const calls: number[] = [];
+      let limited = true;
+      vi.stubGlobal("fetch", async () => {
+        calls.push(Date.now() - origin);
+        if (!limited) return Response.json({ messages: [] });
+        if (calls.length === 2) return new Response("", { status: 403 });
+        if (calls.length === 3) return Response.json({ error_code: 10023 });
+        return new Response("", { status: 429 });
+      });
+      const group = () => traceHistory(SESSION, { id: "201", isGroup: true }, 1);
+      const dm = () => traceHistory(SESSION, { id: "202", isGroup: false }, 1);
+      const stopped = Promise.allSettled([group(), dm(), readLatestMessages(SESSION, { id: "203", isGroup: true })]);
+      await vi.advanceTimersByTimeAsync(150);
+      expect((await stopped).map(result => result.status)).toEqual(["rejected", "rejected", "rejected"]);
+      expect(calls).toEqual([0]);
+      for (const seconds of [30, 60, 120, 240, 480, 960, 960]) {
+        const last = calls.at(-1)!;
+        await vi.advanceTimersByTimeAsync(last + seconds * 1000 - (Date.now() - origin) - 1);
+        await expect(dm()).rejects.toMatchObject({ statusCode: 429 });
+        expect(calls.at(-1)).toBe(last);
+        await vi.advanceTimersByTimeAsync(1);
+        if (calls.length === 7) limited = false;
+        if (limited) await expect(group()).rejects.toThrow();
+        else await expect(group()).resolves.toMatchObject({ stop: "stalled" });
+        expect(calls.at(-1)).toBe(last + seconds * 1000);
+      }
+      limited = true;
+      await vi.advanceTimersByTimeAsync(150);
+      await expect(group()).rejects.toThrow();
+      limited = false;
+      await vi.advanceTimersByTimeAsync(30000);
+      await expect(group()).resolves.toMatchObject({ stop: "stalled" });
+      expect(calls).toHaveLength(10);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("continues across three five-page budgets and a disk reopen without replaying older pages", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "trace-budgets-"));
+    vi.stubEnv("WEIBO_IM_DB", path.join(dir, "test.sqlite"));
+    resetStoreForTests();
+    vi.useFakeTimers();
+    try {
+      const upstream = installUpstream(makeHistory(250));
+      const run = async () => {
+        const pending = traceHistory(SESSION, { id: "301", isGroup: false }, 1700000010);
+        await vi.advanceTimersByTimeAsync(1000);
+        return pending;
+      };
+      expect(await run()).toMatchObject({ stop: "budget", cursor: "1155" });
+      resetStoreForTests();
+      expect(await run()).toMatchObject({ stop: "budget", cursor: "1060" });
+      expect(await run()).toMatchObject({ stop: "crossed", cursor: "1003", coverage: "unknown" });
+      expect(upstream.calls.map(url => Number(url.searchParams.get("max_id")))).toEqual([
+        0, 1231, 1212, 1193, 1174,
+        1155, 1136, 1117, 1098, 1079,
+        1060, 1041, 1022,
+      ]);
+      expect(countMessages(SESSION.accountId, "dm:301")).toBe(248);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      resetStoreForTests();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

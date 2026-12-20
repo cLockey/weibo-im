@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { copyFileSync, mkdirSync, realpathSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
@@ -7,8 +7,14 @@ const output = process.argv[2] || "dist/acp";
 const packages = "node_modules/@agentclientprotocol";
 const claude = realpathSync(path.join(packages, "claude-agent-acp"));
 mkdirSync(output, { recursive: true });
-// Codex publishes a standalone JS entry. CODEX_PATH selects the user's executable.
-copyFileSync(path.join(packages, "codex-acp/dist/index.js"), path.join(output, "codex.mjs"));
+// Reuse codex-acp's Node launch path (including app-server restarts) for global npm installs.
+// Fail the build if an adapter upgrade changes this integration point.
+const codex = readFileSync(path.join(packages, "codex-acp/dist/index.js"), "utf8");
+const lookup = 'require2.resolve("@openai/codex/bin/codex.js")';
+const assignment = `const bundledCodexPath = ${lookup};`;
+if (codex.split(assignment).length !== 2) throw new Error("Check codex-acp Node entry resolution");
+writeFileSync(path.join(output, "codex.mjs"), codex.replace(assignment,
+  `const bundledCodexPath = process.env.WEIBO_IM_CODEX_NODE_ENTRY ?? ${lookup};`));
 await build({
   entryPoints: [path.join(claude, "dist/index.js")],
   outfile: path.join(output, "claude.mjs"),

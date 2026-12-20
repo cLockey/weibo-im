@@ -1,14 +1,11 @@
 import type { NextRequest } from "next/server";
 import { isSupportedImage, MAX_FILE_BYTES, MAX_IMAGE_BYTES, type UploadKind } from "@/domain/im/upload";
-import { invalidateAfterSend, saveOutgoingQuote } from "@/server/im/read-through";
-import { InvalidParamsError, WeiboApiError } from "@/server/weibo/errors";
+import { deliverOutgoing } from "@/server/im/deliver-outgoing";
+import { InvalidParamsError, UpstreamNetworkError, WeiboApiError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
-import { sendMessage } from "@/server/weibo/service";
+import { NextResponse } from "next/server";
 import { requireLocalOrigin, sessionForAccount } from "@/server/weibo/mutation";
-import { uploadAttachment } from "@/server/weibo/upload";
 import { parseConversationKeyParam, parseStringId } from "@/server/weibo/validation";
-import { activeMessageRaw } from "@/server/store/messages";
-import { normalizeMessage } from "@/server/weibo/normalize";
 
 type MessageBody = {
   accountId: unknown;
@@ -60,24 +57,26 @@ export async function POST(request: NextRequest) {
     const target = parseConversationKeyParam(conversationKey);
     if (!target) throw new InvalidParamsError("A conversation is required");
     const session = sessionForAccount(accountId);
-    let quoteRelationStored: boolean | undefined;
-    if (upload) {
-      const fid = await uploadAttachment(session.cookie, target, upload.kind, upload.file);
-      const activeSession = sessionForAccount(accountId);
-      await sendMessage(activeSession.cookie, target, text, { fid, mediaType: upload.kind === "image" ? 1 : 5 });
-    } else if (replyTo) {
-      const raw = activeMessageRaw(session.accountId, target, replyTo);
-      if (!raw) throw new InvalidParamsError("原消息已撤回或不在当前会话");
-      const source = normalizeMessage(JSON.parse(raw), session.ownUserId);
-      if (source.kind !== "chat") throw new InvalidParamsError("这条消息不支持引用");
-      const replyId = await sendMessage(session.cookie, target, text, undefined, replyTo, session.ownUserId);
-      quoteRelationStored = !!replyId && saveOutgoingQuote(session, target, replyId, replyTo);
-    } else {
-      await sendMessage(session.cookie, target, text);
-    }
-    await invalidateAfterSend(session.accountId, target);
-    return jsonResponse({ ok: true, accountId: session.accountId, conversationKey: target, quoteRelationStored });
+    const delivered = await deliverOutgoing({
+      accountId: session.accountId,
+      conversationKey: target,
+      text,
+      replyTo,
+      upload,
+    });
+    return jsonResponse({
+      ok: true,
+      accountId: session.accountId,
+      conversationKey: target,
+      quoteRelationStored: delivered.quoteRelationStored,
+    });
   } catch (error: unknown) {
+    if (error instanceof UpstreamNetworkError) {
+      return NextResponse.json(
+        { ok: false, error: { code: "UPSTREAM_UNCONFIRMED", message: error.message } },
+        { status: 502, headers: { "Cache-Control": "private, no-store" } },
+      );
+    }
     return toErrorResponse(error);
   }
 }
