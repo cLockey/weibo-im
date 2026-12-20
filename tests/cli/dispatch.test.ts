@@ -18,8 +18,8 @@ describe("weibo-im dispatch", () => {
     }
   });
 
-  it("exposes exactly the six commands frozen by the ADR", () => {
-    expect(COMMAND_NAMES).toEqual(["whoami", "contacts", "messages", "search", "watch", "image"]);
+  it("exposes the read commands plus send", () => {
+    expect(COMMAND_NAMES).toEqual(["whoami", "contacts", "messages", "search", "watch", "image", "send"]);
   });
 
   it("prints the root help on --help, -h and help", async () => {
@@ -70,9 +70,9 @@ describe("weibo-im dispatch", () => {
 
   it("reports an unknown command with the list of valid ones", async () => {
     const captured = createTestContext();
-    expect(await runCli(["send", "group:1", "hi"], captured.context)).toBe(EXIT_USAGE);
-    expect(captured.stderr()).toContain("unknown command 'send'");
-    expect(captured.stderr()).toContain("whoami, contacts, messages, search, watch, image");
+    expect(await runCli(["nope", "group:1", "hi"], captured.context)).toBe(EXIT_USAGE);
+    expect(captured.stderr()).toContain("unknown command 'nope'");
+    expect(captured.stderr()).toContain("whoami, contacts, messages, search, watch, image, send");
   });
 
   it("leaks no cookie value and no host path through the help text", async () => {

@@ -20,13 +20,12 @@ export interface StoreGlobals {
   rejectedDownloadOperations?: Set<string>;
   /** Scope key -> `Date.now()` of the last successful latest-page fetch for that scope. */
   lastFetchMs: Map<string, number>;
+  historyLanes?: Map<string, import("../im/history-queue").HistoryLane>;
   historyRefreshFailure?: { accountId: string; retryAt: number; error: WeiboApiError };
   /** Scope key -> in-flight upstream call, so concurrent UI and CLI reads share one request. */
   inflight: Map<string, Promise<unknown>>;
   /** Scope key -> the single backfill walk allowed to be in flight for that conversation. */
   backfills: Map<string, Promise<void>>;
-  /** Process-wide chain that keeps every backfill page strictly serial. */
-  backfillQueue: Promise<unknown>;
 }
 
 interface GlobalWithStore {
@@ -44,7 +43,6 @@ export function storeGlobals(): StoreGlobals {
       lastFetchMs: new Map(),
       inflight: new Map(),
       backfills: new Map(),
-      backfillQueue: Promise.resolve(),
     };
   }
   return holder.__weiboImStoreGlobals__;

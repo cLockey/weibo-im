@@ -1,6 +1,4 @@
 import { getDatabase, runInTransaction } from "./db";
-import { asBigInt, asNumber } from "./ord";
-import { mergeRange } from "./ranges";
 import { rememberQuoteSource } from "./migrations/quote-sources";
 
 /**
@@ -56,13 +54,6 @@ where account_id = (
 and not exists (select 1 from contacts where account_id = ?)
 `;
 
-interface LegacyRangeRecord {
-  conversation_key: string;
-  min_ord: bigint | number;
-  max_ord: bigint | number;
-  reached_start: bigint | number;
-}
-
 function hasCookieNamespaces(): boolean {
   const database = getDatabase();
   return ["messages", "message_ranges", "contacts", "pending_quote_sources"].some((table) =>
@@ -83,21 +74,7 @@ export function adoptCookieNamespaces(accountId: string): void {
       rememberQuoteSource(database, accountId, String(row.conversation_key), String(row.message_id), String(row.source_id));
     }
 
-    // Each legacy interval was complete for its namespace and the messages are now one set, so
-    // overlapping intervals merge; disjoint ones stay apart because the gap between them is unknown.
-    const ranges = database.prepare(
-      `select conversation_key, min_ord, max_ord, reached_start from message_ranges
-       where ${COOKIE_NAMESPACES}`
-    );
-    ranges.setReadBigInts(true);
-    for (const record of ranges.all() as unknown as LegacyRangeRecord[]) {
-      mergeRange(accountId, record.conversation_key, {
-        minOrd: asBigInt(record.min_ord),
-        maxOrd: asBigInt(record.max_ord),
-        reachedStart: asNumber(record.reached_start) === 1,
-      });
-    }
-
+    // A cookie namespace has no verified account-scoped page evidence.
     database.prepare(ADOPT_CONTACTS_SQL).run(accountId, accountId);
     database.prepare(`update backup_download_owners set account_id=? where ${COOKIE_NAMESPACES}`).run(accountId);
 

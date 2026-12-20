@@ -11,7 +11,9 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { planSend, runSendPlan, UnconfirmedSendError, groupMentionPrefix, transportReceiptUnclear } from "@/domain/im/send-batch";
 import { IMAGE_ACCEPT, isSupportedImage, MAX_FILE_BYTES, MAX_IMAGE_BYTES, type UploadKind } from "@/domain/im/upload";
+import { ImTransportError } from "@/client/im/transport";
 import { ComposerAttachments, type ComposerAttachment } from "./ComposerAttachments";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import { ComposerEmotions } from "./ComposerEmotions";
@@ -105,7 +107,7 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
     reply(message) {
       if (pending.current.has(conversationKey)) return;
       const quote = quoteMessage(message);
-      const mention = conversationKey.startsWith("group:") && !message.isSelf && quote.sender ? `@${quote.sender} ` : "";
+      const mention = groupMentionPrefix({ conversationKey, isSelf: message.isSelf === true, senderName: quote.sender });
       flushSync(() => edit(previous => ({ ...previous, quote, mention, text: mention + withoutMention(previous), error: undefined })));
       editor.current?.focus(true);
     },
@@ -170,14 +172,36 @@ export function MessageComposer({ ref, accountId, conversationKey, onSend }: Mes
     pending.current.add(conversationKey);
     edit(previous => ({ ...previous, sending: true, error: undefined }));
     try {
+      const ready = readyAttachments ?? [];
+      const plan = planSend({
+        conversationKey,
+        text: draft.text,
+        ...(draft.quote ? { replyTo: draft.quote.id } : {}),
+        mentionPrefix: draft.mention,
+        attachments: ready.map((item) => ({ kind: item.kind, name: item.file.name, size: item.file.size, type: item.file.type })),
+      });
       const recipient = { accountId, conversationKey };
-      if (draft.text.trim()) {
-        await onSend({ ...recipient, text: draft.text, ...(draft.quote && { replyTo: draft.quote.id }) });
-        edit(previous => ({ ...previous, text: "", quote: undefined, mention: undefined }));
-      }
-      for (const { id, kind, file } of readyAttachments) {
-        await onSend({ ...recipient, kind, file });
-        edit(previous => ({ ...previous, attachments: previous.attachments.filter(item => item.id !== id) }));
+      const report = await runSendPlan(plan, async (item) => {
+        try {
+          if (item.kind === "text") {
+            await onSend({ ...recipient, text: item.text, ...(item.replyTo ? { replyTo: item.replyTo } : {}) });
+            edit(previous => ({ ...previous, text: "", quote: undefined, mention: undefined }));
+            return;
+          }
+          const attachment = ready[item.attachmentIndex];
+          await onSend({ ...recipient, kind: item.kind, file: attachment.file });
+          edit(previous => ({ ...previous, attachments: previous.attachments.filter(entry => entry.id !== attachment.id) }));
+        } catch (error) {
+          if (error instanceof ImTransportError && transportReceiptUnclear(error) || error instanceof TypeError) {
+            throw new UnconfirmedSendError(error instanceof Error ? error.message : "回执不足，未自动重发");
+          }
+          throw error;
+        }
+      });
+      if (!report.ok) {
+        const problem = report.items.find((item) => item.status === "failed" || item.status === "unknown");
+        edit(previous => ({ ...previous, sending: false, error: `发送未确认：${problem?.error ?? "请检查网络连接"}` }));
+        return;
       }
       edit(() => EMPTY_DRAFT);
     } catch (error) {

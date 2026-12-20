@@ -40,10 +40,13 @@ App 仅监听 `127.0.0.1:43183`。按 ADR-0003 已移除每次启动认证：本
 
 ## 架构
 
+[架构决策目录](adr/README.md)收录会话、运行时、存储和登录约定。历史完整性、升级与恢复流程见 [ADR-0006](adr/0006-history.md)。
+
 ```text
 UI (src/components/im)
   → 客户端会话控制器 / transport (src/client/im)
   → API 边界 (src/app/api)
+  → 历史读穿与账号调度 (src/server/im) ↔ SQLite (src/server/store)
   → 微博协议、session、归一化 (src/server/weibo)
 纯领域规则：src/domain/im
 决策与回归：docs/adr、docs/testing、tests

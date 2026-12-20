@@ -7,7 +7,7 @@ import {
   SessionExpiredError,
   sanitizeServerMessage,
 } from "./errors";
-import { NetworkError, requestUrl, type HttpResponse } from "./http";
+import { NetworkError, requestHttp, requestUrl, type HttpResponse } from "./http";
 
 export const HEALTH_PATH = "/api/desktop/health";
 export const DESKTOP_SERVICE_NAME = "weibo-im-desktop";
@@ -88,6 +88,22 @@ export class ApiClient {
     }
     if (response.contentType.includes("application/json")) {
       throw toApiError(response.status, decodeJson(response.body));
+    }
+    return response;
+  }
+
+  async post(pathname: string, body: Buffer, headers: Record<string, string>): Promise<HttpResponse> {
+    let response: HttpResponse;
+    try {
+      response = await requestHttp(this.buildUrl(pathname, {}), this.timeoutMilliseconds, {
+        method: "POST",
+        headers: { origin: this.baseUrl, ...headers },
+        body,
+      });
+    } catch (error: unknown) {
+      throw new ServiceUnavailableError(
+        "Lost the connection to Weibo IM at " + this.baseUrl + " (" + describeNetworkError(error) + ")"
+      );
     }
     return response;
   }

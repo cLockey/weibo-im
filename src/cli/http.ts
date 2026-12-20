@@ -26,6 +26,14 @@ export class NetworkError extends Error {
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 
 export function requestUrl(targetUrl: URL, timeoutMilliseconds: number): Promise<HttpResponse> {
+  return requestHttp(targetUrl, timeoutMilliseconds, { method: "GET" });
+}
+
+export function requestHttp(
+  targetUrl: URL,
+  timeoutMilliseconds: number,
+  options: { method: "GET" | "POST"; headers?: Record<string, string>; body?: Buffer }
+): Promise<HttpResponse> {
   const isSecure = targetUrl.protocol === "https:";
   const transport = isSecure ? https : http;
   const agent = isSecure
@@ -36,11 +44,13 @@ export function requestUrl(targetUrl: URL, timeoutMilliseconds: number): Promise
     const request = transport.request(
       targetUrl,
       {
-        method: "GET",
+        method: options.method,
         agent,
         headers: {
           accept: "application/json, */*",
           "user-agent": "weibo-im-cli",
+          ...(options.body ? { "content-length": String(options.body.length) } : {}),
+          ...options.headers,
         },
       },
       (response) => {
@@ -78,7 +88,8 @@ export function requestUrl(targetUrl: URL, timeoutMilliseconds: number): Promise
       reject(toNetworkError(error));
     });
 
-    request.end();
+    if (options.body) request.end(options.body);
+    else request.end();
   });
 }
 

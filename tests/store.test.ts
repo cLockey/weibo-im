@@ -112,7 +112,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(16);
+    expect(latestSchemaVersion()).toBe(17);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -236,7 +236,7 @@ describe("file backed database", () => {
     `);
     for (let attempt = 0; attempt < 2; attempt++) {
       resetStoreForTests();
-      expect(currentSchemaVersion()).toBe(16);
+      expect(currentSchemaVersion()).toBe(17);
       expect(getDownloadedFile("42", "url")).toEqual({
         messageId: "42", attachmentUrl: "url", filename: "legacy.txt", localPath: "legacy.txt",
         byteLength: 7, contentType: "text/plain", savedAt: 123, operationId: null, fileIdentity: null,

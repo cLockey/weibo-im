@@ -64,8 +64,8 @@ function TextSegmentContent({ segment, query }: { segment: TextSegment; query: s
     ranges={query ? highlightRanges(segment.text, query) : []} interactiveLinks />;
 }
 
-function downloadUrl(rawUrl: string, messageId: string, statusOnly = false): string {
-  const parameters = new URLSearchParams({ url: rawUrl, messageId });
+function downloadUrl(rawUrl: string, messageId: string, accountId: string, statusOnly = false): string {
+  const parameters = new URLSearchParams({ url: rawUrl, messageId, accountId });
   if (statusOnly) parameters.set("statusOnly", "1");
   return "/api/file?" + parameters.toString();
 }
@@ -174,14 +174,14 @@ function isSavedDownload(payload: unknown): boolean {
   return (payload as FileResponsePayload).download?.status === "saved";
 }
 
-async function downloadFile(messageId: string, url: string, suggestedName: string) {
+async function downloadFile(accountId: string, messageId: string, url: string, suggestedName: string) {
   const response = await fetch("/api/file", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(isDesktopApp()
-      ? { action: "saveAs", messageId, url, suggestedName }
-      : { action: "download", messageId, url }),
+      ? { action: "saveAs", accountId, messageId, url, suggestedName }
+      : { action: "download", accountId, messageId, url }),
   }).catch(() => null);
   if (!response) throw new Error(downloadFailureHint(null));
   const payload: unknown = await response.json().catch(() => null);
@@ -205,6 +205,7 @@ function FileSegment({
 }: Extract<MessageSegment, { kind: "file" }> & {
   caption?: TextSegment; compact?: boolean; downloadKey: string; messageId: string; query: string;
 }) {
+  const accountId = React.useContext(MessageImageAccount);
   const [state, setState] = React.useState<"idle" | "downloading" | "saved" | "opening">("idle");
   const [error, setError] = React.useState("");
   const [metadataState, setMetadataState] = React.useState<"loading" | "ready" | "failed">("loading");
@@ -236,7 +237,7 @@ function FileSegment({
   ) => {
     const revision = ++requestRevisionRef.current;
     try {
-      const response = await fetch(downloadUrl(url, messageId, statusOnly), {
+      const response = await fetch(downloadUrl(url, messageId, accountId, statusOnly), {
         credentials: "same-origin",
         signal,
       });
@@ -264,7 +265,7 @@ function FileSegment({
         setMetadataState("failed");
       }
     }
-  }, [messageId, transition, url]);
+  }, [accountId, messageId, transition, url]);
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -293,7 +294,7 @@ function FileSegment({
 
   function saveFile() {
     if (busyRef.current) return;
-    void startDownload(downloadKey, () => downloadFile(messageId, url, details?.filename || (compact ? "video.mp4" : label)));
+    void startDownload(downloadKey, () => downloadFile(accountId, messageId, url, details?.filename || (compact ? "video.mp4" : label)));
   }
 
   async function openFile() {
@@ -307,7 +308,7 @@ function FileSegment({
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "reveal", messageId, url }),
+        body: JSON.stringify({ action: "reveal", accountId, messageId, url }),
       });
       let payload: unknown = null;
       try {

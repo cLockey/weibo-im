@@ -120,7 +120,7 @@ describe("packaged CLI bundle", () => {
   it("prints help and exits 0", async () => {
     const result = await runBundle(["--help"]);
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain("weibo-im - read-only access to the local Weibo IM desktop app");
+    expect(result.stdout).toContain("weibo-im - local access to the Weibo IM desktop app");
     expect(result.stdout).toContain("Exit status:");
   });
 

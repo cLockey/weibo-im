@@ -1,3 +1,5 @@
+import { storedPayload } from "./history";
+import { historyRequest } from "./history-queue";
 import { groupReplyDivider, matchesQuotedMessage, reconcileReply, splitGroupReply, type QuoteLayer } from "@/domain/im/message-quote";
 import { classifyMessage } from "@/domain/im/message-kind";
 import type { ConversationKey } from "@/types/api";
@@ -35,7 +37,8 @@ function uniqueParent(rows: StoredMessageRow[], chain: QuoteLayer[]) {
   const author = chain[0].sender;
   let match: StoredMessageRow | undefined;
   for (const row of rows) {
-    const raw: RawWeiboMsg = JSON.parse(row.originalJson ?? row.rawJson);
+    const raw = storedPayload(row.originalJson ?? row.rawJson, row.messageId);
+    if (!raw) return;
     const fullMatch = matchesQuotedMessage(body(raw), chain);
     if (!fullMatch && !(row.preservedText && matchesQuotedMessage(row.preservedText, chain))) continue;
     if (author) {
@@ -66,7 +69,10 @@ export async function lookupQuote(
 
   signal.throwIfAborted();
   const gid = key.slice(6);
-  const detail = await fetchGroupMessageDetail(session.cookie, gid, id, signal);
+  const detail = await historyRequest(session.accountId, () => {
+    signal.throwIfAborted();
+    return fetchGroupMessageDetail(session.cookie, gid, id, signal);
+  });
   if (!detail) return { messages };
   const exact = quoteSourceId(detail);
   if (exact) {
@@ -78,7 +84,8 @@ export async function lookupQuote(
   if (history?.quoteSourceId) return { messages: await read() };
   if (!history || history.summaryOnly || history.isRecalled || detail.source_msg ||
     classifyMessage(detail) !== "chat") return { messages };
-  const raw: RawWeiboMsg = JSON.parse(history.rawJson);
+  const raw = storedPayload(history.rawJson, history.messageId);
+  if (!raw) return { messages };
   const parsed = splitGroupReply(body(raw));
   if (!parsed || raw.source_msg || !consistentSender(raw, detail) ||
     reply.quote?.sender !== parsed.quote.sender || reply.quote.text !== parsed.quote.text) return { messages };

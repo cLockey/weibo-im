@@ -9,6 +9,7 @@ import {
   type Thread,
   type RecordIssue,
 } from "./protocol";
+import { attachmentIds } from "@/domain/im/message";
 import { quoteSourceId } from "@/server/weibo/normalize";
 import { verifiedReceiptSource } from "@/server/store/outgoing-quotes";
 
@@ -64,7 +65,14 @@ export function recoverBody(raw: unknown, expected: string, issues: Set<RecordIs
   if (typeof input.id === "number" && !Number.isSafeInteger(input.id)) input.id = expected;
   for (let pass = 0; pass < 5; pass++) {
     const parsed = messageBody.safeParse(input);
-    if (parsed.success) return parsed.data;
+    if (parsed.success) {
+      // The portable format stores fids. Resolve only after validating the body,
+      // retaining the group discriminator that the portable schema strips.
+      const body = parsed.data;
+      const ids = attachmentIds({ ...body, gid: input.gid, att_ids: input.att_ids });
+      if (ids?.length && !body.fids?.length) body.fids = ids.map(String);
+      return body;
+    }
     const compact = new Set<unknown[]>();
     for (const issue of parsed.error.issues) {
       const path = issue.path;

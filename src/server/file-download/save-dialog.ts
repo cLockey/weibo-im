@@ -13,6 +13,10 @@ function run() {
   const env = $.NSProcessInfo.processInfo.environment;
   const name = env.objectForKey("WEIBO_DIALOG_VALUE");
   const app = $.NSApplication.sharedApplication;
+  // osascript starts with activation prohibited, leaving modal windows behind other apps.
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  // Complete AppKit startup so accessibility clients can reach the modal controls.
+  app.finishLaunching;
   app.activateIgnoringOtherApps(true);
   if (ObjC.unwrap(env.objectForKey("WEIBO_DIALOG_MODE")) === "replace") {
     const alert = $.NSAlert.alloc.init;

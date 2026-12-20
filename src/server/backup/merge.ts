@@ -332,12 +332,16 @@ export function mergeArchive(
           thread.key,
           thread.name,
         );
-        for (const r of thread.ranges)
-          mergeRange(account, thread.key, {
-            minOrd: BigInt(r.first),
-            maxOrd: BigInt(r.last),
-            reachedStart: r.reachedStart,
-          });
+        // Old manifests cannot prove that every page was committed. Preserve
+        // only actual endpoint identities, never bridge the imported interval.
+        for (const r of thread.ranges) {
+          for (const id of new Set([r.first, r.last])) {
+            if (db.prepare("select 1 from messages where account_id=? and conversation_key=? and message_id=?")
+              .get(account, thread.key, id)) {
+              mergeRange(account, thread.key, { minOrd: BigInt(id), maxOrd: BigInt(id), reachedStart: false });
+            }
+          }
+        }
       }
     }
     op.check();

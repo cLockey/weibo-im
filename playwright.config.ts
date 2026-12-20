@@ -21,6 +21,11 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "retain-on-failure",
+    // Optional isolated browser. Playwright still creates a temporary profile; do not point this
+    // at a personal Chrome user-data directory.
+    ...(process.env.WEIBO_IM_BROWSER
+      ? { launchOptions: { executablePath: process.env.WEIBO_IM_BROWSER } }
+      : {}),
   },
   webServer: {
     command: "pnpm exec next dev -p 3107 --hostname 127.0.0.1",
