@@ -290,7 +290,7 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
     } finally { await browser.close(); }
   });
 
-  test(`${engine}: packaged chat shows a quoted thread with and without names`, async () => {
+  test(`${engine}: packaged chat keeps quote authors and mentions visible in privacy mode`, async () => {
     const browser = await browserType.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1040, height: 780 } });
@@ -327,8 +327,9 @@ for (const [engine, browserType] of (windows ? [["Chromium", chromium]] : [["Chr
       await page.mouse.move(1, 1);
       await page.screenshot({ path: `artifacts/desktop-quote-names-${engine.toLowerCase()}.png` });
       await page.getByRole("button", { name: "开启隐私模式" }).click();
-      await expect(quotes).toHaveText([third.text, "@**** 聊聊唐诗吧，每人挑一位喜欢的诗人。", first.text]);
-      await expect(page.locator("body")).not.toContainText(/小舟|山月|南风|青禾|河湾读书会/);
+      await expect(quotes).toHaveText([third, second, first].map(layer => layer.sender + "：" + layer.text));
+      await expect(page.locator("body")).not.toContainText(/青禾|河湾读书会/);
+      await expect(page.getByTestId("message-102").locator('[data-slot="message-bubble"]')).toContainText(second.text);
       await page.mouse.move(1, 1);
       await page.screenshot({ path: `artifacts/desktop-quote-${engine.toLowerCase()}.png` });
       await quotes.last().click();
