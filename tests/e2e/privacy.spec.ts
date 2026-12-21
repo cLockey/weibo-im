@@ -152,33 +152,62 @@ test("privacy mode masks an open chat and Agent scope, persists on reload and re
   await expect(page.getByRole("complementary").filter({ has: header }).locator('img[src*="test-self.jpg"]')).toHaveCount(0);
 });
 
-test("privacy hides mentions and quoted names without changing the draft or losing the option to remove the mention", async ({ page }) => {
+test("privacy keeps message mentions and quote authors original while preserving the reply flow and link-card hiding", async ({ page }) => {
   const messages = SYNTHETIC_MESSAGES_GROUP_101;
   const link = "https://example.test/reading";
+  const quotedText = "@测试账号 群A第一条消息 @成员A [太开心] [@测试别名] 也在";
+  const replyText = "@成员A 明天见。@测试账号看这里 @测试别名[太开心] [@测试账号] @成员A@测试别名";
   await setupDeterministicMocks(page, { messagesMap: { "101": {
     ...messages,
-    messages: messages.messages.map(message => message.id === "1003" ? {
-      ...message, text: link, content: link, url_objects: [{ url_ori: link, status: { user: { screen_name: "测试账号" } } }],
-    } : message.id !== "1002" ? message : {
-      ...message, text: "@成员A 明天见", content: "@成员A 明天见",
-      quote: { id: "1001", sender: "成员A", text: "群A第一条消息" },
+    messages: messages.messages.map(message => {
+      if (message.id === "1001") {
+        return { ...message, text: quotedText, content: quotedText };
+      }
+      if (message.id === "1002") {
+        return { ...message, text: replyText, content: replyText,
+          quote: { id: "1001", sender: "成员A", text: quotedText } };
+      }
+      return { ...message, text: link, content: link,
+        url_objects: [{ url_ori: link, status: { user: { screen_name: "测试账号" } } }] };
     }),
   } } });
   await page.goto("/");
   const group = page.getByTestId("conversation-group-101");
   await group.click();
   const editor = page.getByRole("textbox", { name: "消息内容" });
-  const message = page.getByTestId("message-1001");
-  await message.hover();
-  await message.getByRole("button", { name: "引用回复" }).click();
+  const source = page.getByTestId("message-1001");
+  await source.hover();
+  await source.getByRole("button", { name: "引用回复" }).click();
   await expect(page.getByTestId("message-1003")).toContainText("测试账号");
   await expect(editor).toHaveText("@成员A ");
   await page.getByRole("button", { name: "开启隐私模式" }).click();
-  await expect(page.getByTestId("message-1002")).toContainText("@**** 明天见");
+  const reply = page.getByTestId("message-1002");
+  await expect(reply).toContainText("@成员A 明天见。@测试账号看这里 @测试别名");
+  await expect(reply).toContainText("[@测试账号] @成员A@测试别名");
+  await expect(reply).not.toContainText("成员B");
+  await expect(reply.getByRole("link", { name: "@成员A" }).first()).toBeVisible();
+  await expect(reply.getByRole("link", { name: /测试账号/ }).first()).toBeVisible();
+  await expect(reply.getByRole("link", { name: /测试别名/ }).first()).toBeVisible();
+  const quote = reply.getByTitle("定位原消息");
+  await expect(quote).toHaveCount(1);
+  await expect(quote).toContainText("成员A：@测试账号 群A第一条消息 @成员A");
+  await expect(quote).toContainText("[@测试别名] 也在");
+  await expect(quote.getByAltText("[太开心]")).toHaveCount(1);
+  await expect(source).toContainText("@测试账号 群A第一条消息");
+  await expect(source).toContainText("@成员A");
+  await expect(source).toContainText("[@测试别名] 也在");
+  await expect(source.getByAltText("[太开心]")).toHaveCount(1);
   await expect(page.getByTestId("message-1003")).toHaveText(/分享的链接/);
   await expect(page.getByTestId("message-1003")).not.toContainText("测试账号");
-  await expect(page.locator("body")).not.toContainText("成员A");
+  const draft = page.getByRole("form", { name: "撰写消息" });
+  const draftQuote = draft.getByRole("button", { name: /查看引用全文/ });
+  await expect(draftQuote).toContainText("回复 成员A");
+  await expect(draftQuote).toContainText("@测试账号 群A第一条消息 @成员A");
+  await expect(draftQuote).toContainText("[@测试别名] 也在");
+  await expect(draftQuote.getByAltText("[太开心]")).toHaveCount(1);
   await expect(editor).toBeEmpty();
+  const cancelMention = page.getByRole("button", { name: "取消提及被引用的成员" });
+  await expect(cancelMention).toContainText("@成员A");
   await editor.fill("草稿");
   await group.click();
   await expect(page.getByTestId("empty-conversation")).toBeVisible();
@@ -191,4 +220,44 @@ test("privacy hides mentions and quoted names without changing the draft or losi
   await page.getByRole("button", { name: "关闭隐私模式" }).click();
   await expect(editor).toHaveText("草稿");
   await expect(page.getByRole("button", { name: "取消引用" })).toBeVisible();
+});
+
+test("privacy keeps group mentions original when the current profile is unavailable", async ({ page }) => {
+  const text = "@成员A 明天见 @测试账号 [@测试别名]";
+  await setupDeterministicMocks(page, { messagesMap: { "101": {
+    ...SYNTHETIC_MESSAGES_GROUP_101,
+    hasMore: false, nextCursor: null,
+    messages: [{ ...SYNTHETIC_MESSAGES_GROUP_101.messages[0], text, content: text }],
+  } } });
+  await page.route("**/api/weibo/profile", route => route.fulfill({ status: 503, json: { ok: false } }));
+  await page.goto("/");
+  await page.getByRole("button", { name: "开启隐私模式" }).click();
+  await page.getByTestId("conversation-group-101").click();
+  const row = page.getByTestId("message-1001");
+  await expect(row).toContainText("@成员A 明天见 @测试账号 [@测试别名]");
+  await expect(row.getByRole("link")).toHaveCount(3);
+});
+
+test("privacy keeps the original auto mention when sending a group reply", async ({ page }) => {
+  await setupDeterministicMocks(page);
+  await page.route("**/api/weibo/send", route => route.fulfill({
+    json: { ok: true, accountId: SYNTHETIC_ACCOUNT_ID, conversationKey: "group:101" },
+  }));
+  await page.goto("/");
+  await page.getByTestId("conversation-group-101").click();
+  const message = page.getByTestId("message-1001");
+  await message.hover();
+  await message.getByRole("button", { name: "引用回复" }).click();
+  const editor = page.getByRole("textbox", { name: "消息内容" });
+  await expect(editor).toHaveText("@成员A ");
+  await page.getByRole("button", { name: "开启隐私模式" }).click();
+  await expect(editor).toBeEmpty();
+  await expect(page.getByRole("button", { name: "取消提及被引用的成员" })).toContainText("@成员A");
+  await editor.fill("草稿");
+  const request = page.waitForRequest("**/api/weibo/send");
+  await editor.press("Enter");
+  expect((await request).postDataJSON()).toMatchObject({
+    conversationKey: "group:101",
+    text: "@成员A 草稿",
+  });
 });

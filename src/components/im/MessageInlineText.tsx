@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import { usePrivacyMode } from "@/client/im/privacy";
 import { parseMessageTextRuns, type MessageTextRun } from "@/domain/im/emoticon";
 import type { HighlightRange } from "@/domain/im/search";
 import { splitTextByRanges } from "./message-presentation";
@@ -31,7 +30,6 @@ function MessageEmoticon({ run }: { run: Extract<MessageTextRun, { kind: "emotic
 export function MessageInlineText({ text, runs, ranges = [], interactiveLinks = false }: {
   text: string; runs?: MessageTextRun[]; ranges?: HighlightRange[]; interactiveLinks?: boolean;
 }) {
-  const privacy = usePrivacyMode();
   if (!runs) return <HighlightedText text={text} ranges={ranges} />;
   const children: React.ReactNode[] = [];
   let offset = 0;
@@ -44,10 +42,6 @@ export function MessageInlineText({ text, runs, ranges = [], interactiveLinks = 
       const key = start + "-" + run.url;
       const image = <MessageEmoticon key={key} run={run} />;
       children.push(within.length ? <mark key={key} className={markClass}>{image}</mark> : image);
-      continue;
-    }
-    if (privacy && run.kind === "link" && run.text.startsWith("@")) {
-      children.push(<span key={start}>@****</span>);
       continue;
     }
     const content = <HighlightedText text={run.text} ranges={within} />;

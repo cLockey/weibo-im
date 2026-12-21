@@ -282,7 +282,7 @@ export const MessageBubble = React.memo(function MessageBubble({
           </TextActionMenu>}
           {recalled && <span className="shrink-0 text-2xs text-muted-foreground">已撤回</span>}
         </div>
-        {message.quote && <QuotePreview quote={message.quote} isSelf={isSelf} knownNames={knownMentionNames}
+        {message.quote && <QuotePreview quote={message.quote} isSelf={isSelf}
           onLocate={(depth, source) => onOpenQuote(message, depth, source)} />}
         {quoteFeedback}
         {!!message.reactions?.length && <MessageReactions reactions={message.reactions}

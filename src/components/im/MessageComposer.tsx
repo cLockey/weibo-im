@@ -5,7 +5,6 @@ import { useEffect, useId, useImperativeHandle, useRef, useState, type Ref, type
 import { flushSync } from "react-dom";
 import { ImagePlus, Paperclip, Send, X } from "lucide-react";
 import { quoteMessage } from "@/domain/im/message-quote";
-import { maskMessageMentions } from "@/domain/im/emoticon";
 import type { WeiboMessage, MessageQuote } from "@/types/im";
 import type { SendMessageRequest } from "@/client/im/transport";
 import { fetchPastedImage } from "@/client/im/image-actions";
@@ -40,9 +39,7 @@ const EMPTY_DRAFT: Draft = { text: "", attachments: [], sending: false };
 const ENTER_MODE_KEY = "weibo-im.composer.enter-mode";
 
 function DraftQuotePreview({ quote }: { quote: MessageQuote }) {
-  const privacy = usePrivacyMode();
-  const label = !privacy && quote.sender ? "回复 " + quote.sender : "引用回复";
-  const text = privacy ? maskMessageMentions(quote.text) : quote.text;
+  const label = quote.sender ? "回复 " + quote.sender : "引用回复";
   const descriptionId = useId();
   const content = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
@@ -63,11 +60,11 @@ function DraftQuotePreview({ quote }: { quote: MessageQuote }) {
           event.preventDefault();
           element.scrollTop += distance;
         }}>
-        {label} · <MessagePreviewText text={text} />
+        {label} · <MessagePreviewText text={quote.text} />
       </TooltipTrigger>
       <TooltipContent id={descriptionId} role="tooltip">
         <span ref={content} className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words">
-          <MessagePreviewText text={text} />
+          <MessagePreviewText text={quote.text} />
         </span>
       </TooltipContent>
     </Tooltip>
@@ -227,7 +224,7 @@ export function MessageComposer({ ref, accountId, conversationKey: selected, onS
           {maskedMention && (
             <Button type="button" variant="outline" size="xs" aria-label="取消提及被引用的成员" disabled={draft.sending}
               onClick={() => edit(previous => ({ ...previous, text: withoutMention(previous), mention: undefined }))}>
-              @被引用的成员 <X />
+              {maskedMention.trimEnd()} <X />
             </Button>
           )}
           <Button type="button" variant="ghost" size="icon-xs" aria-label="取消引用" disabled={draft.sending}

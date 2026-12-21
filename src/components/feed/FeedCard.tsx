@@ -9,7 +9,7 @@ import { ImageViewerModal } from "@/components/im/ImageViewerModal";
 import { MessageSegments } from "@/components/im/MessageSegments";
 import { WeiboAvatar } from "@/components/im/WeiboAvatar";
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { parseMessageTextRuns } from "@/domain/im/emoticon";
+import { maskMessageMentions, parseMessageTextRuns } from "@/domain/im/emoticon";
 import { cn, formatSmartTime } from "@/lib/utils";
 import type { FeedAuthor, FeedPost } from "@/types/feed";
 
@@ -47,7 +47,9 @@ function PostText({ post, accountId }: Pick<FeedCardProps, "post" | "accountId">
     }
   }
 
-  const text = state === "expanded" && fullText ? fullText : post.text;
+  const privacy = usePrivacyMode();
+  const original = state === "expanded" && fullText ? fullText : post.text;
+  const text = privacy ? maskMessageMentions(original) : original;
   return (
     <div className="wrap-anywhere">
       <MessageSegments messageId={post.id}

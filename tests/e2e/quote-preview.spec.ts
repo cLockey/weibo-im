@@ -11,7 +11,7 @@ const message = (id: string, text: string, sender = "群成员") => ({
 const reply = { ...message("401", "东门见"), quote: third };
 const group = { ...SYNTHETIC_MESSAGES_GROUP_101, hasMore: false, nextCursor: null };
 
-test("group previews expand nearest first and keep every excerpt readable without identities in privacy mode", async ({ page }) => {
+test("group previews expand nearest first and keep every excerpt and its writer readable in privacy mode", async ({ page }) => {
   await page.setViewportSize({ width: 840, height: 600 });
   const token = "A".repeat(160);
   const quote = { ...third, parent: { ...second, text: second.text + "\n" + token } };
@@ -39,13 +39,15 @@ test("group previews expand nearest first and keep every excerpt readable withou
   await row.getByRole("button", { name: "收起引用" }).click();
   await expect(previews).toHaveCount(1);
   await page.getByRole("button", { name: "开启隐私模式" }).click();
-  await expect(previews).toContainText("在哪里碰面？");
+  await expect(previews).toContainText("青草：@阿然 在哪里碰面？");
   await expand.click();
-  await expect(previews).toHaveText([/在哪里碰面？/, /我订了上午的票/, /周六一起看展吗？/]);
+  await expect(previews).toHaveText([
+    /青草：@阿然 在哪里碰面？/,
+    /溪水：@阿澈 我订了上午的票/,
+    /远山：@阿遥 周六一起看展吗？/,
+  ]);
   const names = /青草|溪水|远山|阿然|阿澈|阿遥/;
-  await expect(row).not.toContainText(names);
-  for (const preview of await previews.all()) await expect(preview).not.toHaveAccessibleName(names);
-  expect(await row.locator("[title]").evaluateAll(nodes => nodes.map(node => node.getAttribute("title")).join(" "))).not.toMatch(names);
+  for (const preview of await previews.all()) await expect(preview).toContainText(names);
   expect(probes).toEqual([]);
 });
 
@@ -73,7 +75,7 @@ test("selecting an older quote bypasses identical text and returns directly to t
   await expect(back).toHaveCount(0);
 });
 
-test("a DM excerpt without an ID and the reply draft still show the text in privacy mode", async ({ page }) => {
+test("a DM excerpt without an ID and the reply draft keep names and text in privacy mode", async ({ page }) => {
   const dm = { ...message("3001", "@阿岚 东门见", "小竹"), quote: { sender: "青石", text: "几点碰面？" } };
   await setupDeterministicMocks(page, { messagesMap: {
     "303": { ...SYNTHETIC_MESSAGES_DM_303, messages: [dm] },
@@ -82,14 +84,14 @@ test("a DM excerpt without an ID and the reply draft still show the text in priv
   await page.getByRole("button", { name: "开启隐私模式" }).click();
   await page.getByTestId("conversation-dm-303").click();
   const row = page.getByTestId("message-3001");
-  await expect(row).toContainText("几点碰面？");
-  await expect(row).not.toContainText("青石");
+  await expect(row).toContainText("@阿岚 东门见");
+  await expect(row).toContainText("青石：几点碰面？");
   await row.hover();
   await row.getByRole("button", { name: "引用回复" }).click();
   const draft = page.getByRole("form", { name: "撰写消息" });
-  await expect(draft).toContainText("东门见");
-  await expect(draft).not.toContainText(/小竹|阿岚/);
-  await expect(draft.getByTitle(/小竹|阿岚/)).toHaveCount(0);
+  await expect(draft).toContainText("回复 小竹");
+  await expect(draft).toContainText("@阿岚 东门见");
+  await expect(draft.getByRole("button", { name: "回复 小竹 · 查看引用全文" })).toBeVisible();
   await expect(draft.getByRole("textbox", { name: "消息内容" })).toBeEmpty();
   await page.getByRole("button", { name: "关闭隐私模式" }).click();
   await expect(draft).toContainText(dm.text);

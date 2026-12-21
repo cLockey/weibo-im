@@ -1,7 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
 import { usePrivacyMode } from "@/client/im/privacy";
-import { maskMessageMentions } from "@/domain/im/emoticon";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,7 +9,7 @@ import { OfflineFiles } from "./OfflineFiles";
 import { backupRequest } from "./api";
 
 function privateText(text: string) {
-  return maskMessageMentions(text.replace(/https?:\/\/[^\s<>"'【】「」（），。！？；、]+/giu, "[链接]"));
+  return text.replace(/https?:\/\/[^\s<>"'【】「」（），。！？；、]+/giu, "[链接]");
 }
 
 export function HistoryDialog({
