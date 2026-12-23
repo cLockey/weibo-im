@@ -112,6 +112,30 @@ function windowsNodeEntry(directory: string, executable: string): string | undef
   }
 }
 
+// Match only the two npm global layouts used by the shipped bridges. Never run the shim.
+function windowsNpmCli(directory: string, id: "claude" | "codex"): string | undefined {
+  const target = id === "claude"
+    ? "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+    : "node_modules/@openai/codex/bin/codex.js";
+  try {
+    const shim = path.join(directory, id + ".cmd");
+    const stat = fs.statSync(shim, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size > 16384) return undefined;
+    const line = fs.readFileSync(shim, "utf8").trimEnd().split(/\r?\n/).at(-1) ?? "";
+    const invocation = id === "claude"
+      ? /^\s*@?"%(?:dp0%|~dp0)[\\/]?([^"]+)"\s+%\*$/i
+      : /(?:^|&\s*)"%_prog%"\s+"%(?:dp0%|~dp0)[\\/]?([^"]+)"\s+%\*$/i;
+    if (invocation.exec(line)?.[1].replaceAll("\\", "/").toLowerCase() !== target) return undefined;
+    const cli = path.join(directory, target);
+    if (!isAccessibleFile(cli, id === "claude" ? fs.constants.X_OK : fs.constants.R_OK)) return undefined;
+    const expected = path.join(fs.realpathSync(directory), target);
+    if (!fs.statSync(cli).size || path.relative(expected, fs.realpathSync(cli)) !== "") return undefined;
+    return cli;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Resolves known local ACP commands without starting them or using an installer. */
 export function discoverLocalAgents({
   searchPath = process.env.PATH ?? "",
@@ -161,12 +185,20 @@ export function discoverLocalAgents({
       if (platform === "darwin" && id === "codex") {
         candidates.push(...applicationDirectories.map(directory => path.join(directory, "Codex.app/Contents/Resources/codex")));
       }
-      const cli = candidates.find(filename => isAccessibleFile(filename, fs.constants.X_OK));
-      if (cli && isAccessibleFile(bridge, fs.constants.R_OK)) {
-        command = process.execPath;
-        nodeEntry = bridge;
-        env[id === "codex" ? "CODEX_PATH" : "CLAUDE_CODE_EXECUTABLE"] = cli;
+      if (!isAccessibleFile(bridge, fs.constants.R_OK)) continue;
+      let cli = candidates.find(filename => isAccessibleFile(filename, fs.constants.X_OK));
+      let variable = id === "codex" ? "CODEX_PATH" : "CLAUDE_CODE_EXECUTABLE";
+      if (!cli && platform === "win32") {
+        if (id === "codex") variable = "WEIBO_IM_CODEX_NODE_ENTRY";
+        for (const directory of directories) {
+          cli = windowsNpmCli(directory, id);
+          if (cli) break;
+        }
       }
+      if (!cli) continue;
+      command = process.execPath;
+      nodeEntry = bridge;
+      env[variable] = cli;
     }
     if (!command) continue;
     agents.push({

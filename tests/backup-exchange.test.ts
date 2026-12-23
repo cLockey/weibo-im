@@ -169,7 +169,11 @@ it.each(["", "fixture-password"])("exchanges portable snapshots (%s)", async (pa
       const result = await exportArchive(next, session, password, false, op);
       expect(result.losses).toEqual(m.losses);
       expect(result.coverage).toEqual(m.coverage);
-      expect(result.conversations).toEqual(m.conversations);
+      // A transferred archive cannot establish upstream exhaustion on the receiver.
+      expect(result.conversations).toEqual(m.conversations.map(conversation => ({
+        ...conversation,
+        ranges: conversation.ranges.map(range => ({ ...range, reachedStart: false })),
+      })));
       const again = openStaging(":memory:");
       try {
         await validateArchive(next, again, account, password, op);

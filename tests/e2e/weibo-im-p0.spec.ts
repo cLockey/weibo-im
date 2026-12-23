@@ -1,3 +1,4 @@
+import { readClipboardText } from "./helpers/clipboard";
 import { test, expect, Page, Route, TestInfo } from "@playwright/test";
 import { setupDeterministicMocks, RecordedReadCall } from "./helpers/mock-network";
 import {
@@ -1057,7 +1058,7 @@ test.describe("P0 Weibo IM Conversation and Isolation Suite", () => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     const copy = page.getByRole("button", { name: "复制诊断信息" });
     await copy.click();
-    expect((await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, "\n")).toBe(prefill);
+    expect(await readClipboardText(page)).toBe(prefill);
     await page.evaluate(() => {
       navigator.clipboard.writeText = async () => { throw new Error("Clipboard unavailable"); };
     });

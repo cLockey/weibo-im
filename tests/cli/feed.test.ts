@@ -30,7 +30,8 @@ describe("weibo-im feed", () => {
     });
     const capture = createTestContext({ isTty });
     const code = await runCli(["feed", "--server", server.url, "--account", accountId, ...args], capture.context);
-    return { code, ...capture, requests: server.requests.slice(1) };
+    const requests = server.requests.slice(1).map(({ pathname, method, query }) => ({ pathname, method, query }));
+    return { code, ...capture, requests };
   }
 
   it("queries only the selected group, keeps local midnight, follows empty pages and omits media", async () => {

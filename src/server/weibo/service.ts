@@ -109,7 +109,20 @@ const messageIdFields = new Set(["id", "mid", "gid", "recipient_id", "from_uid",
 // the original JSON token, and retain noncanonical tokens for the identifier validator to reject.
 function parseMessageJson(text: string, onDuplicateKeys?: () => void): unknown {
   let parsedKeys = 0;
-  const result = JSON.parse(text, (key, value, context?: { source?: string }) => {
+  // Array elements are visited before their parent key is known. Retain their exact
+  // numeric tokens only for attachment arrays, leaving unrelated JSON unchanged.
+  const tokens = new WeakMap<unknown[], Map<string, string>>();
+  const result = JSON.parse(text, function (this: unknown, key, value, context?: { source?: string }) {
+    if (Array.isArray(this) && typeof value === "number" && context?.source &&
+        (!Number.isSafeInteger(value) || String(value) !== context.source)) {
+      const entries = tokens.get(this) ?? new Map<string, string>();
+      entries.set(key, context.source);
+      tokens.set(this, entries);
+    }
+    if (key === "att_ids" && Array.isArray(value)) {
+      const entries = tokens.get(value);
+      if (entries) return value.map((id, index) => entries.get(String(index)) ?? id);
+    }
     if (onDuplicateKeys && value && typeof value === "object" && !Array.isArray(value)) {
       parsedKeys += Object.keys(value).length;
     }

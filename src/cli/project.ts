@@ -6,6 +6,7 @@ import {
   getMessageTimestamp,
   isMessageRecalled,
   resolveImageUrl,
+  resolveMessageImage,
 } from "@/domain/im/message";
 import type { WeiboContact, WeiboMessage } from "@/types/im";
 import { toIsoTimestamp } from "./format";
@@ -25,6 +26,7 @@ export interface CliMessage {
   text: string;
   recalled: boolean;
   imageUrl: string | null;
+  fileUrl?: string;
 }
 
 export interface CliContact {
@@ -41,6 +43,10 @@ export interface CliContact {
 
 export function projectMessage(message: WeiboMessage): CliMessage {
   const timestamp = getMessageTimestamp(message);
+  const image = resolveMessageImage(message);
+  const url = image?.kind === "url" ? image.url : resolveImageUrl(message);
+  const file = message.media_type === 5;
+  const recalled = isMessageRecalled(message);
   return {
     id: getMessageId(message),
     time: timestamp,
@@ -49,8 +55,9 @@ export function projectMessage(message: WeiboMessage): CliMessage {
     senderId: getMessageSenderId(message),
     isSelf: Boolean(message.isSelf),
     text: message.text ?? message.content ?? "",
-    recalled: isMessageRecalled(message),
-    imageUrl: resolveImageUrl(message) ?? null,
+    recalled,
+    imageUrl: file ? null : url ?? null,
+    ...(file && url && !recalled ? { fileUrl: url } : {}),
   };
 }
 

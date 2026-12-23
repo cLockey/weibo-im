@@ -1,3 +1,4 @@
+import { readClipboardText } from "./helpers/clipboard";
 import { expect, test } from "@playwright/test";
 import { SYNTHETIC_MESSAGES_GROUP_101 } from "../fixtures/synthetic-data";
 import { setupDeterministicMocks } from "./helpers/mock-network";
@@ -17,7 +18,7 @@ test("copies the original body, selection and link, and opens the same URL as th
   const row = page.getByTestId("message-1004");
   const bubble = row.locator('[data-slot="message-bubble"]');
   const menu = page.getByRole("menu", { name: "消息操作" });
-  const clipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll("\r\n", "\n"));
+  const clipboard = () => readClipboardText(page);
   await bubble.focus();
   await page.keyboard.press("Shift+F10");
   await menu.getByRole("menuitem", { name: "复制消息文字" }).click();
@@ -113,7 +114,7 @@ test("preserves visible line breaks when copying a selection from the body throu
   expect(selected.text).toContain("\n");
   await page.mouse.click(selected.x, selected.y, { button: "right" });
   await page.getByRole("menuitem", { name: "复制所选文字" }).click();
-  await expect.poll(() => page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll("\r\n", "\n"))).toBe(selected.text);
+  await expect.poll(() => readClipboardText(page)).toBe(selected.text);
 });
 
 test("keeps card menus at zoomed viewport edges and freezes the scrollable stream until dismissal", async ({ page }) => {

@@ -45,9 +45,11 @@ for (const video of [false, true]) {
     };
     await page.route("**/api/file*", async (route, request) => {
       if (request.method() === "GET") {
+        expect(new URL(request.url()).searchParams.get("accountId")).toBe(SYNTHETIC_ACCOUNT_ID);
         return route.fulfill({ json: actions.length >= 3 ? saved : { file: video ? null : { filename: "source.txt" } } });
       }
       const body = request.postDataJSON();
+      expect(body.accountId).toBe(SYNTHETIC_ACCOUNT_ID);
       actions.push(body.action);
       if (body.action === "reveal") return route.fulfill({ json: saved });
       expect(body.suggestedName).toBe(video ? "video.mp4" : "source.txt");
@@ -103,7 +105,7 @@ for (const video of [false, true]) {
         await route.fulfill({ json: { file: { filename: "pending.txt", byteLength: 12 }, download: null } });
         return;
       }
-      expect(request.postDataJSON().destination).toBe("downloads");
+      expect(request.postDataJSON()).toMatchObject({ accountId: SYNTHETIC_ACCOUNT_ID, destination: "downloads" });
       const index = actions.push(request.postDataJSON().action) - 1;
       await attempts[index]?.promise;
       if (index === 0) {

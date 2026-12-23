@@ -112,7 +112,7 @@ describe("store schema", () => {
   });
 
   it("keeps the migration list and the recorded version in step", () => {
-    expect(latestSchemaVersion()).toBe(18);
+    expect(latestSchemaVersion()).toBe(19);
     const columns = getDatabase()
       .prepare("select name from pragma_table_info('contacts')")
       .all() as { name: string }[];
@@ -224,46 +224,83 @@ describe("file backed database", () => {
     expect(hits.map((hit) => hit.messageId)).toEqual(["10731"]);
   });
 
-  it.each(["fork", "upstream"])("upgrades the %s layout of schema 16 without losing data", (source) => {
+  it.each([
+    ["fork", 15], ["fork", 16], ["fork", 17], ["fork", 18],
+    ["upstream", 15], ["upstream", 16], ["upstream", 17],
+  ] as const)("upgrades the %s layout of schema %i without losing data", (source, version) => {
     const db = getDatabase();
+    const hasHistory = source === "upstream" && version >= 17;
+    const hasBackupIssues = version >= (source === "fork" ? 18 : 16);
+    upsertMessages(ACCOUNT, KEY, [record("42")], 100);
+    mergeRange(ACCOUNT, KEY, range("42", "42", !hasHistory));
     db.exec(`
       insert into agent_sessions (id,agent_id,acp_session_id,cwd,created_at,updated_at)
         values ('old','codex','acp-1','.',100,100);
       insert into downloaded_files (message_id, attachment_url, filename, local_path, byte_length, content_type, saved_at)
         values ('42','url','legacy.txt','legacy.txt',7,'text/plain',123);
       insert into backup_download_owners values ('42','url','uid:1');
-      update schema_version set version=16;
     `);
-    if (source === "fork") {
+    db.prepare("update schema_version set version=?").run(version);
+    if (hasHistory) {
+      db.prepare("insert into history_progress(account_id,conversation_key,head,stalled_at) values(?,?,?,?)")
+        .run(ACCOUNT, KEY, "42", "42");
+      db.prepare("insert into archive_progress(account_id,conversation_key,captured,head,cursor) values(?,?,?,?,?)")
+        .run(ACCOUNT, KEY, "20", "42", "35");
+    } else {
+      db.exec(`
+        drop trigger invalidate_history_delete;
+        drop table message_ranges_v16;
+        drop table history_progress;
+        drop table archive_progress;
+        drop index messages_by_date;
+      `);
+    }
+    if (source === "fork" && version < 17) {
       db.exec(`
         drop table pending_downloads;
         alter table downloaded_files drop column operation_id;
         alter table downloaded_files drop column file_identity;
+      `);
+    }
+    if (!hasBackupIssues) {
+      db.exec(`
         drop table backup_omissions;
         drop table backup_record_issues;
         drop table backup_media_identity;
-        update agent_sessions set custom_model=1, feed_scope='{"accountId":"uid:123","groupId":"special"}';
       `);
     } else {
-      db.exec(`
-        alter table agent_sessions drop column feed_scope;
-        alter table agent_sessions drop column custom_model;
-        insert into backup_omissions values ('uid:1','legacy','incomplete');
-      `);
+      db.exec("insert into backup_omissions values ('uid:1','legacy','incomplete')");
     }
+    const customModel = source === "fork" ? 1 : 0;
+    const feedScope = source === "fork" && version >= 16 ? '{"accountId":"uid:123","groupId":"special"}' : null;
+    db.prepare("update agent_sessions set custom_model=?, feed_scope=?").run(customModel, feedScope);
+    if (!feedScope) db.exec("alter table agent_sessions drop column feed_scope");
+    if (!customModel) db.exec("alter table agent_sessions drop column custom_model");
     for (let attempt = 0; attempt < 2; attempt++) {
       resetStoreForTests();
       const reopened = getDatabase();
       expect(currentSchemaVersion()).toBe(latestSchemaVersion());
       const agent = reopened.prepare("select custom_model, feed_scope from agent_sessions where id='old'").get();
-      expect(agent).toEqual(source === "fork"
-        ? { custom_model: 1, feed_scope: '{"accountId":"uid:123","groupId":"special"}' }
-        : { custom_model: 0, feed_scope: null });
+      expect(agent).toEqual({ custom_model: customModel, feed_scope: feedScope });
+      expect(countMessages(ACCOUNT, KEY)).toBe(1);
+      expect(reopened.prepare("select reached_start from message_ranges_v16").all())
+        .toEqual(hasHistory ? [] : [{ reached_start: 1 }]);
+      if (!hasHistory && attempt === 0) {
+        expect(listRanges(ACCOUNT, KEY)).toEqual([]);
+        mergeRange(ACCOUNT, KEY, range("42", "42"));
+      }
+      expect(listRanges(ACCOUNT, KEY)).toEqual([range("42", "42")]);
+      if (hasHistory) {
+        expect(reopened.prepare("select head,stalled_at from history_progress").get())
+          .toEqual({ head: "42", stalled_at: "42" });
+        expect(reopened.prepare("select captured,head,cursor from archive_progress").get())
+          .toEqual({ captured: "20", head: "42", cursor: "35" });
+      }
       expect(getDownloadedFile("42", "url")).toMatchObject({
         filename: "legacy.txt", operationId: null, fileIdentity: null,
       });
       expect(reopened.prepare("select account_id from backup_download_owners").get()).toEqual({ account_id: "uid:1" });
-      expect(reopened.prepare("select key from backup_omissions").all()).toEqual(source === "fork" ? [] : [{ key: "legacy" }]);
+      expect(reopened.prepare("select key from backup_omissions").all()).toEqual(hasBackupIssues ? [{ key: "legacy" }] : []);
       for (const name of ["pending_downloads", "backup_record_issues", "backup_media_identity"]) {
         expect(reopened.prepare("select name from sqlite_master where type='table' and name=?").get(name)).toBeTruthy();
       }

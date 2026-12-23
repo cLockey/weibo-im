@@ -1,5 +1,5 @@
 import { WeiboMessage } from "@/types/im";
-import { classifyMessage, recallTombstoneText } from "./message-kind";
+import { type ClassifiableMessage, classifyMessage, recallTombstoneText } from "./message-kind";
 import { areStructurallyEqual } from "./structural-equality";
 import { collectionPictureId, parsePictureInfos, type MessageImageSource } from "./message-image";
 
@@ -119,7 +119,12 @@ export function getBoundedMessageWindow(
 }
 
 /** The image-bearing fields of an upstream record; raw and normalized messages both satisfy it. */
-export interface MessageImageFields {
+export interface MessageImageFields extends ClassifiableMessage {
+  att_ids?: unknown;
+  recipient_id?: number | string;
+  gid?: unknown;
+  group_chat_message_type?: number;
+  group_chat_xinfo?: unknown;
   media_type?: number;
   imageUrl?: string;
   fids?: (number | string)[];
@@ -144,16 +149,34 @@ export function originalMessageImageUrl(source: string): string {
   return url.href;
 }
 
+function decimalId(value: unknown): value is string | number {
+  return typeof value === "number" ? Number.isSafeInteger(value) && value > 0
+    : typeof value === "string" && /^[1-9]\d{0,19}$/.test(value);
+}
+
+/** WebIM uses the sole DM att_ids entry as the msget fid for pictures and files.
+ * Other envelopes and multi-attachment ordering have no verified mapping. */
+export function attachmentIds(message: MessageImageFields) {
+  const ids = message.att_ids;
+  if (message.fids?.length || !Array.isArray(ids) || ids.length !== 1 || !decimalId(ids[0]) ||
+      (message.media_type !== 1 && message.media_type !== 5) ||
+      !decimalId(message.sender_id) || !decimalId(message.recipient_id) ||
+      message.gid != null || message.group_chat_message_type != null || message.group_chat_xinfo != null ||
+      message.imageUrl || parsePictureInfos(message.pic_infos)?.length ||
+      message.url_objects?.some(collectionPictureId) || classifyMessage(message) !== "chat") {
+    return message.fids;
+  }
+  return [String(ids[0])];
+}
+
 /** Video bytes and their poster use separate file IDs. */
 export function resolveImageUrl(message: MessageImageFields): string | undefined {
   if (message.media_type === VIDEO_MEDIA_TYPE) return undefined;
   if (message.imageUrl) {
     return message.imageUrl;
   }
-  if (message.fids && message.fids.length > 0) {
-    return weiboFileUrl(message.fids[0]);
-  }
-  return undefined;
+  const ids = attachmentIds(message);
+  return ids?.length ? weiboFileUrl(ids[0]) : undefined;
 }
 
 /** One image attachment per message, matching the existing gallery identity contract. */

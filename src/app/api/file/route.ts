@@ -10,7 +10,7 @@ import {
 import { inspectFile } from "@/server/file-download/service";
 import { openOriginalImage, saveOriginalImage } from "@/server/file-download/save-image";
 import { getServerSession } from "@/server/weibo/session";
-import { InvalidParamsError, SessionMissingError } from "@/server/weibo/errors";
+import { InvalidParamsError, SessionMissingError, WeiboApiError } from "@/server/weibo/errors";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 import { messageImageSession, parseImageSource, resolveServerImage } from "@/server/image-proxy/message-image";
 
@@ -41,15 +41,26 @@ function hasTrustedSaveOrigin(request: NextRequest): boolean {
   }
 }
 
+function fileSession(accountId: unknown) {
+  const session = getServerSession();
+  if (accountId !== undefined && accountId !== session?.accountId) {
+    throw new WeiboApiError("账号已切换，请重新打开文件", 409, "ACCOUNT_MISMATCH");
+  }
+  return session;
+}
+
 export async function GET(request: NextRequest) {
   const targetUrl = request.nextUrl.searchParams.get("url");
   if (!targetUrl) return toErrorResponse(new InvalidParamsError("Missing url query parameter"));
 
   try {
+    const accountId = request.nextUrl.searchParams.get("accountId") ?? undefined;
+    const session = fileSession(accountId);
     const messageId = request.nextUrl.searchParams.get("messageId");
     if (messageId) {
-      const identity = { messageId, attachmentUrl: targetUrl };
+      const identity = { messageId, attachmentUrl: targetUrl, accountId: session?.accountId };
       const saved = await findValidDownload(identity);
+      fileSession(accountId);
       if (saved) {
         return jsonResponse({
           ok: true,
@@ -64,7 +75,8 @@ export async function GET(request: NextRequest) {
       throw new InvalidParamsError("Missing messageId query parameter");
     }
 
-    const file = await inspectFile(targetUrl, getServerSession()?.cookie);
+    const file = await inspectFile(targetUrl, session?.cookie);
+    fileSession(accountId);
     return jsonResponse({ ok: true, file, download: null });
   } catch (error: unknown) {
     return toErrorResponse(error);
@@ -124,7 +136,7 @@ export async function POST(request: NextRequest) {
       throw new InvalidParamsError("Missing messageId field");
     }
     if (action !== "download" && action !== "saveAs" && action !== "reveal") throw new InvalidParamsError("Unknown file action");
-    const session = getServerSession();
+    const session = fileSession(accountId);
     const identity: DownloadIdentity = { messageId, attachmentUrl: targetUrl, accountId: session?.accountId };
     // Older desktop clients omit the destination and expect a native dialog.
     // Only the fixed token opts into automatic saving. No client paths are accepted.

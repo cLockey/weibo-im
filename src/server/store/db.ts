@@ -211,6 +211,44 @@ const MIGRATIONS: Migration[] = [
     slot integer not null, identity text not null, reason text,
     primary key(account_id,conversation_key,message_id,slot)
   );`,
+  // Fork version 19 includes upstream version 17's history migration. A database
+  // already upgraded upstream skipped the fork's version 17 Agent column repair.
+  database => {
+    migrateCustomModel(database);
+    migrateFeedScope(database);
+    database.exec(`
+      create table if not exists archive_progress (
+        account_id text not null, conversation_key text not null,
+        captured text not null, head text, cursor text, stalled_head text,
+        primary key(account_id, conversation_key)
+      );
+      create table if not exists history_progress (
+        account_id text not null, conversation_key text not null,
+        head text, pause_at text, stalled_at text,
+        target integer, cursor text, stop text check(stop in ('budget','crossed','stalled')),
+        primary key(account_id,conversation_key)
+      );
+    `);
+    // Some early sync_state-only installations have no history tables.
+    if (!database.prepare("select 1 from sqlite_master where name='message_ranges'").get()) return;
+    // The archived table marks an already migrated database, even if it is empty.
+    // Never discard the active page chains built since the upstream migration.
+    if (!database.prepare("select 1 from sqlite_master where type='table' and name='message_ranges_v16'").get()) {
+      database.exec(`
+        create table message_ranges_v16 as select * from message_ranges;
+        delete from message_ranges;
+      `);
+    }
+    database.exec(`
+      create index if not exists messages_by_date on messages(account_id,conversation_key,time,message_ord);
+      create trigger if not exists invalidate_history_delete after delete on messages begin
+        delete from message_ranges where account_id=old.account_id and conversation_key=old.conversation_key
+          and old.message_ord between min_ord and max_ord;
+        delete from history_progress where account_id=old.account_id and conversation_key=old.conversation_key;
+        delete from archive_progress where account_id=old.account_id and conversation_key=old.conversation_key;
+      end;
+    `);
+  },
 ];
 
 export function resolveDatabasePath(): string {
@@ -339,10 +377,10 @@ export function resetStoreForTests(): void {
   globals.migrationVersion = 0;
   globals.transactionDepth = 0;
   globals.lastFetchMs.clear();
+  delete globals.historyLanes;
   delete globals.historyRefreshFailure;
   globals.inflight.clear();
   globals.backfills.clear();
-  globals.backfillQueue = Promise.resolve();
   getDatabase();
 }
 

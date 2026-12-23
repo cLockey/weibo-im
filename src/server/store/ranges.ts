@@ -9,7 +9,7 @@ import { asBigInt, asNumber, maxOrd, minOrd } from "./ord";
 export interface MessageRange {
   minOrd: bigint;
   maxOrd: bigint;
-  /** Upstream returned a short page below `minOrd`: this is the start of the conversation. */
+  /** Requires explicit terminal evidence. Never inferred from page length. */
   reachedStart: boolean;
 }
 

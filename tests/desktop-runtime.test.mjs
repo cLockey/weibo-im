@@ -176,7 +176,7 @@ test("payload ships the CLI bundle and its shim, runnable by the bundled Node (A
   if (!windows) assert.ok(readFileSync(path.join(cli, shimName), "utf8").startsWith("#!/bin/sh\n"));
   const bundle = runBundledNode([path.join(cli, "cli.cjs"), "--help"]);
   assert.equal(bundle.status, 0, bundle.stderr);
-  assert.match(bundle.stdout, /^weibo-im - read-only access to the local Weibo IM desktop app/);
+  assert.match(bundle.stdout, /^weibo-im - local access to the Weibo IM desktop app/);
   // PATH holds no node, so succeeding here proves the shim found the bundled one beside it
   // rather than falling back, and that the lookup survives relocation.
   const shim = spawnSync(windows ? process.env.ComSpec : path.join(cli, shimName), windows ? ["/d", "/c", shimName, "--help"] : ["--help"], {

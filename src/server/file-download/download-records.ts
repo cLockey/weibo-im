@@ -18,6 +18,7 @@ import {
   saveDownloadedFile,
   type SavedFile,
 } from "./service";
+import { revealInExplorer } from "./windows-reveal";
 import { saveAs } from "./save-as";
 import { isSelectedDownload } from "@/server/store/downloads";
 import { fileIdentity } from "./file-identity";
@@ -33,11 +34,6 @@ export interface DownloadedAttachment {
   byteLength: number;
   contentType: string;
   filename: string;
-}
-
-export interface FileManagerCommand {
-  command: string;
-  args: string[];
 }
 
 type CommandRunner = (command: string, args: string[]) => Promise<void>;
@@ -94,7 +90,7 @@ export async function findValidDownload(
   directory = downloadDirectory()
 ): Promise<DownloadedFileRecord | null> {
   validateIdentity(identity);
-  const record = getDownloadedFile(identity.messageId, identity.attachmentUrl);
+  const record = getDownloadedFile(identity.messageId, identity.attachmentUrl, undefined, identity.accountId);
   if (!record) return null;
 
   const searchDirectories = path.resolve(directory) === path.resolve(downloadDirectory())
@@ -206,31 +202,11 @@ export function downloadRecordedAttachment(
   return operation;
 }
 
-export function fileManagerCommand(
-  localPath: string,
-  platform: NodeJS.Platform = process.platform
-): FileManagerCommand {
-  if (platform === "darwin") {
-    return { command: "open", args: ["-R", localPath] };
-  }
-  if (platform === "win32") {
-    // Explorer requires /select,<path> as one argument. Spawn passes a fixed argument vector,
-    // so spaces, CJK text, ampersands and parentheses never enter a command shell.
-    return { command: "explorer.exe", args: [`/select,${localPath}`] };
-  }
-  throw new WeiboApiError("当前系统不支持在文件管理器中定位", 501, "FILE_REVEAL_UNSUPPORTED");
-}
-
-/**
- * Waits for an immediate launch failure/non-zero exit, but not for a reused Explorer/Finder
- * process to end. Once the bounded handoff window passes, the OS file manager owns its lifecycle.
- */
 export function runFileManager(
   command: string,
   args: string[],
   options: {
     handoffMs?: number;
-    platform?: NodeJS.Platform;
     start?: FileManagerStarter;
   } = {}
 ): Promise<void> {
@@ -252,8 +228,7 @@ export function runFileManager(
         finish(new Error("File manager did not start in time"));
         return;
       }
-      // Explorer can reuse its existing process and Finder can remain alive. Neither lifecycle is
-      // the HTTP request's lifecycle once the executable has accepted the fixed argument vector.
+      // Finder can outlive the request after accepting the reveal command.
       child.unref();
       finish();
     }, handoffMs);
@@ -272,14 +247,7 @@ export function runFileManager(
     child.once("spawn", () => { spawned = true; });
     child.once("error", (error) => finish(error));
     child.once("exit", (code) => {
-      // Windows Explorer often exits with code 1 after handing /select to an existing Explorer
-      // process. Other exit codes and startup errors still indicate a failure.
-      const handedOff = code === 1 && spawned && (options.platform ?? process.platform) === "win32";
-      if (code === 0 || handedOff) {
-        finish();
-      } else {
-        finish(new Error(`File manager exited with status ${code ?? "unknown"}`));
-      }
+      finish(code === 0 ? undefined : new Error(`File manager exited with status ${code ?? "unknown"}`));
     });
   });
 }
@@ -302,12 +270,16 @@ export async function revealRecordedAttachment(
     throw new WeiboApiError("文件已被移动或删除，请重新下载", 404, "FILE_NOT_FOUND");
   }
 
-  const invocation = fileManagerCommand(record.localPath, options.platform);
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32" && platform !== "darwin") {
+    throw new WeiboApiError("当前系统不支持在文件管理器中定位", 501, "FILE_REVEAL_UNSUPPORTED");
+  }
   try {
-    const run = options.run ?? ((command: string, args: string[]) => runFileManager(command, args, {
-      platform: options.platform,
-    }));
-    await run(invocation.command, invocation.args);
+    if (platform === "win32") {
+      await revealInExplorer(record.localPath);
+    } else {
+      await (options.run ?? runFileManager)("open", ["-R", record.localPath]);
+    }
   } catch {
     // Cover the check-to-open race: if the file disappeared while Finder/Explorer was starting,
     // invalidate the record and give the UI a recoverable Download state.

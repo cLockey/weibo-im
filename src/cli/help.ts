@@ -17,7 +17,7 @@ const EXIT_STATUS = `Exit status:
 
 export const ROOT_USAGE = "Usage: weibo-im <command> [options]";
 
-export const ROOT_HELP = `weibo-im - read-only access to the local Weibo IM desktop app
+export const ROOT_HELP = `weibo-im - local access to the Weibo IM desktop app
 
 ${ROOT_USAGE}
 
@@ -29,6 +29,7 @@ Commands:
   watch <key>             Stream newly arrived messages as NDJSON
   image <fid|url>         Download an image attachment through the app image proxy
   feed --account <id>     Read following, group or author posts and expand long text
+  send                    Send text, images and files through the desktop app
 
 Run "weibo-im <command> --help" for the options of a single command.
 
@@ -59,8 +60,35 @@ Upstream status:
 
 ${EXIT_STATUS}
 
-This CLI is read-only. There is no command that sends a message, marks a conversation as
-read or changes any setting, and it never talks to weibo.com directly.
+send is the only write command. It submits one request to the local app and never talks
+to weibo.com itself. There is still no command that marks a conversation read or changes
+settings.
+`;
+
+export const SEND_USAGE = "Usage: weibo-im send --key <dm:id|group:id> [--text <text>] [--image <path>] [--file <path>] [--reply-to <id>] [--account <uid:id>] [--verbatim]";
+
+export const SEND_HELP = `Send through the running desktop app. Text is first, then each --image and --file
+in the order written. A group reply to someone else with a nickname prefixes one @mention
+unless --verbatim is set. A failed or unconfirmed item stops the rest and is not retried.
+
+${SEND_USAGE}
+
+  --key <key>             Conversation key, dm:<id> or group:<id>
+  --text <text>           Message body. Blank text alone is rejected. Newlines are kept.
+  --image <path>          Send as an image. Repeatable, interleaved with --file.
+  --file <path>           Send as a file attachment, even for image extensions.
+  --reply-to <id>         Quote a chat message in this conversation. Requires --text.
+  --account <uid:id>      Expected desktop account. Omit to use the account that is signed in.
+  --verbatim              Send --text exactly, with no automatic group @ prefix.
+
+Stdout is always one JSON object. Diagnostics go to stderr.
+Exit 0 when every item is accepted. Exit 1 when an item fails, the receipt is unclear,
+or upstream rejects the send. Exit 2 for bad arguments. Exit 3 when the app is not
+running. Exit 4 when the login session is no longer valid.
+
+${COMMON_OPTIONS}
+
+${EXIT_STATUS}
 `;
 
 export const WHOAMI_USAGE = "Usage: weibo-im whoami [options]";

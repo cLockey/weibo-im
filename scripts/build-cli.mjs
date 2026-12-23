@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Bundles the read-only CLI into a single dependency-free CommonJS file (ADR-0003, D6).
+ * Bundles the desktop CLI into a single dependency-free CommonJS file (ADR-0003, D6).
  * The shim next to it is what lands on PATH for agent sessions; it runs the bundle with
  * the Node binary shipped inside the app bundle rather than whatever `node` resolves to.
  */
@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const outputDirectory = path.join(repositoryRoot, "dist", "cli");
+const outputDirectory = process.argv[2] ? path.resolve(process.argv[2]) : path.join(repositoryRoot, "dist", "cli");
 const bundlePath = path.join(outputDirectory, "cli.cjs");
 const shimPath = path.join(outputDirectory, "weibo-im");
 
@@ -28,6 +28,7 @@ async function main() {
   await fs.mkdir(outputDirectory, { recursive: true });
 
   const result = await build({
+    write: false,
     entryPoints: [path.join(repositoryRoot, "src", "cli", "main.ts")],
     outfile: bundlePath,
     bundle: true,
@@ -62,6 +63,7 @@ async function main() {
     );
   }
 
+  await fs.writeFile(bundlePath, result.outputFiles[0].contents);
   await fs.chmod(bundlePath, 0o755);
   await fs.writeFile(shimPath, SHIM_CONTENT, "utf8");
   await fs.chmod(shimPath, 0o755);
@@ -77,7 +79,7 @@ async function main() {
 
   const stats = await fs.stat(bundlePath);
   process.stdout.write(
-    "built dist/cli/cli.cjs (" + String(stats.size) + " bytes) and dist/cli/weibo-im\n"
+    "built " + bundlePath + " (" + String(stats.size) + " bytes) and " + shimPath + "\n"
   );
 }
 

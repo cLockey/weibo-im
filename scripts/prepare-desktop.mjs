@@ -26,7 +26,8 @@ const packageJson = JSON.parse(readFileSync("package.json", "utf8"));
 rmSync(runtime, { recursive: true, force: true });
 rmSync(path.join(root, ".next/standalone"), { recursive: true, force: true });
 execFileSync(process.execPath, ["scripts/build-cli.mjs"], { stdio: "inherit" });
-execFileSync(process.execPath, ["node_modules/next/dist/bin/next", "build"], { stdio: "inherit" });
+// The Windows standalone copy needs real package paths for the external ACP SDK.
+execFileSync(process.execPath, ["node_modules/next/dist/bin/next", "build", ...(windows ? ["--webpack"] : [])], { stdio: "inherit" });
 mkdirSync(runtime, { recursive: true });
 // Next traces runtime filesystem expressions conservatively. Ship only the compiled server,
 // its dependencies and the single workspace template that the Agent reads at runtime.

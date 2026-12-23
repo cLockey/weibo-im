@@ -1,9 +1,10 @@
+import { historyProgress } from "@/server/store/history-state";
 import { mergeMessages } from "@/domain/im/message";
 import type { ConversationKey } from "@/types/api";
 import { adoptCookieNamespaces, findRangeContaining, listRanges, messageOrdFromId } from "@/server/store";
 import { selectNeighbors, storedMessage } from "@/server/store/messages";
 import type { ServerSession } from "@/server/weibo/session";
-import { fetchAndStorePage, visibleMessageWindow } from "./read-through";
+import { fetchAndStorePage, visibleMessageWindow } from "./history";
 
 const SIDE = 24;
 
@@ -76,9 +77,10 @@ export async function readTimeline(session: ServerSession, key: ConversationKey,
   const rows = [...older, record, ...newer];
   const first = rows[0], last = rows[rows.length - 1];
   const messages = visibleMessageWindow(session, key, rows);
+  const stalled = historyProgress(account, key)?.stalled_at === first.messageId;
   return {
     messages: mergeMessages([], messages),
-    older: !range?.reachedStart || first.ord > range.minOrd ? first.messageId : null,
+    older: !stalled && (!range?.reachedStart || first.ord > range.minOrd) ? first.messageId : null,
     newer: last.ord < (range?.maxOrd ?? ord) || nextRange() ? last.messageId : null,
   };
 }

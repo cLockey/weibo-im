@@ -3,6 +3,7 @@ import { runFeed } from "./commands/feed";
 import { runImage } from "./commands/image";
 import { runMessages } from "./commands/messages";
 import { runSearch } from "./commands/search";
+import { runSend } from "./commands/send";
 import { runWatch } from "./commands/watch";
 import { runWhoami } from "./commands/whoami";
 import type { CliContext } from "./context";
@@ -19,6 +20,7 @@ const COMMANDS: Record<string, CommandHandler> = {
   watch: runWatch,
   image: runImage,
   feed: runFeed,
+  send: runSend,
 };
 
 export const COMMAND_NAMES = Object.keys(COMMANDS);

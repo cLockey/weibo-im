@@ -11,7 +11,6 @@ import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "node:
 import { NextRequest } from "next/server";
 import { GET as metadataRoute, POST as saveRoute } from "@/app/api/file/route";
 import {
-  fileManagerCommand,
   findValidDownload,
   revealRecordedAttachment,
   runFileManager,
@@ -26,8 +25,10 @@ import { decodeAttachment } from "@/server/file-download/raw-response";
 import { validateFileRedirectUrl, validateFileUrl } from "@/server/file-download/validator";
 import { fileIdentity } from "@/server/file-download/file-identity";
 import * as store from "@/server/store";
+import { revealInExplorer } from "@/server/file-download/windows-reveal";
 import { saveDialog } from "@/server/file-download/save-dialog";
 
+vi.mock("@/server/file-download/windows-reveal", () => ({ revealInExplorer: vi.fn() }));
 vi.mock("@/server/file-download/save-dialog", () => ({ saveDialog: vi.fn() }));
 const dialog = vi.mocked(saveDialog);
 
@@ -63,6 +64,7 @@ function temporaryDownloadDirectory(): string {
 }
 
 function saveRequest({
+  accountId,
   host = "localhost",
   origin = "http://localhost",
   requestUrl = "http://localhost/api/file",
@@ -70,6 +72,7 @@ function saveRequest({
   messageId = "9201",
   url = attachment,
 }: {
+  accountId?: string;
   host?: string;
   origin?: string | null;
   requestUrl?: string;
@@ -82,11 +85,12 @@ function saveRequest({
   return new NextRequest(requestUrl, {
     method: "POST",
     headers,
-    body: JSON.stringify({ action, messageId, url }),
+    body: JSON.stringify({ action, accountId, messageId, url }),
   });
 }
 
 afterEach(() => {
+  vi.mocked(revealInExplorer).mockReset();
   vi.useRealTimers();
   vi.unstubAllEnvs();
   store.resetStoreForTests();
@@ -134,6 +138,18 @@ describe("desktop save as", () => {
     expect(registered?.operationId).toBeTruthy();
   });
 
+  it("rejects stale account metadata, download and reveal before accessing a file", async () => {
+    setup();
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "21");
+    const query = new URLSearchParams({ accountId: "uid:22", messageId: "9201", url: attachment });
+    expect((await metadataRoute(new NextRequest("http://localhost/api/file?" + query))).status).toBe(409);
+    for (const action of ["saveAs", "download", "reveal"]) {
+      expect((await saveRoute(saveRequest({ action, accountId: "uid:22" }))).status).toBe(409);
+    }
+    expect(dialog).not.toHaveBeenCalled();
+    expect(requestMock).not.toHaveBeenCalled();
+  });
+
   it("cancels before transfer and ignores paths and replacement flags supplied over HTTP", async () => {
     const { target, defaults } = setup();
     vi.stubEnv("WEIBO_DESKTOP_PARENT_PID", "1");
@@ -175,10 +191,29 @@ describe("desktop save as", () => {
     for (const platform of ["darwin", "win32"] as const) {
       const run = vi.fn().mockResolvedValue(undefined);
       await revealRecordedAttachment({ messageId: "9201", attachmentUrl: attachment }, { run, platform });
-      const expected = fileManagerCommand(target, platform);
-      expect(run).toHaveBeenCalledWith(expected.command, expected.args);
+      if (platform === "win32") {
+        expect(revealInExplorer).toHaveBeenCalledWith(target);
+        expect(run).not.toHaveBeenCalled();
+      } else {
+        expect(run).toHaveBeenCalledWith("open", ["-R", target]);
+      }
     }
     expect(dialog).toHaveBeenCalledTimes(3);
+  });
+
+  it("requires Explorer selection and preserves a valid record after a failed reveal", async () => {
+    const { target } = setup();
+    dialog.mockResolvedValueOnce(target);
+    requestMock.mockResolvedValueOnce(new Response("reveal bytes"));
+    expect((await save()).ok).toBe(true);
+    const identity = { messageId: "9201", attachmentUrl: attachment };
+    const reveal = () => revealRecordedAttachment(identity, { platform: "win32" });
+    vi.mocked(revealInExplorer).mockRejectedValueOnce(new Error("No selection"));
+    await expect(reveal()).rejects.toMatchObject({ errorCode: "FILE_REVEAL_ERROR" });
+    expect(store.getDownloadedFile("9201", attachment)?.localPath).toBe(target);
+    await expect(reveal()).resolves.toMatchObject({ filename: path.basename(target) });
+    expect(revealInExplorer).toHaveBeenCalledWith(target);
+    expect(dialog).toHaveBeenCalledTimes(1);
   });
 
   it("retires an equal-length previous download and replaces a longer file", async () => {
@@ -699,7 +734,7 @@ describe("file attachment download boundary", () => {
     expect(readFileSync(path.join(directory, "other"), "utf8")).toBe("other");
   });
 
-  it("isolates superseded confirmations and late rollbacks even for identical paths and times", () => {
+  it("isolates superseded confirmations and late rollbacks even for identical paths and times", async () => {
     const localPath = path.join(temporaryDownloadDirectory(), "sample.txt");
     writeFileSync(localPath, "saved", { flag: "wx" });
     const first = {
@@ -713,6 +748,11 @@ describe("file attachment download boundary", () => {
     expect(() => store.confirmDownload(first, "uid:1")).toThrow();
     expect(store.getDownloadedFile("9201", attachment)).toBeNull();
     store.confirmDownload(second, "uid:2");
+    vi.stubEnv("WEIBO_COOKIE", "SUB=fixture");
+    vi.stubEnv("WEIBO_ACCOUNT_ID", "1");
+    const query = new URLSearchParams({ messageId: "9201", url: attachment, statusOnly: "1", accountId: "uid:1" });
+    const status = await metadataRoute(new NextRequest("http://localhost/api/file?" + query));
+    expect(await status.json()).toMatchObject({ ok: true, download: null });
     expect(() => store.confirmDownload(first, "uid:1")).toThrow();
     expect(() => store.stageDownload(first)).toThrow();
     store.deleteDownloadedFile(first);
@@ -771,39 +811,7 @@ describe("file attachment download boundary", () => {
     expect(await stale.json()).toEqual({ ok: true, file: null, download: null });
   });
 
-  it("uses fixed Finder and Explorer selection commands without a shell or client path", async () => {
-    vi.stubEnv("WEIBO_COOKIE", "SUB=synthetic-download-cookie");
-    const specialPath = "/Users/test/Downloads/中文 report & final (1).zip";
-    expect(fileManagerCommand(specialPath, "darwin")).toEqual({
-      command: "open",
-      args: ["-R", specialPath],
-    });
-    expect(fileManagerCommand("C:\\Users\\test\\Downloads\\中文 report, & final (1).zip", "win32"))
-      .toEqual({
-        command: "explorer.exe",
-        args: ["/select,C:\\Users\\test\\Downloads\\中文 report, & final (1).zip"],
-      });
-
-    const directory = temporaryDownloadDirectory();
-    requestMock.mockResolvedValue(new Response("reveal bytes", {
-      headers: {
-        "content-type": "application/zip",
-        "content-disposition": "attachment; filename=reveal.zip",
-      },
-    }));
-    await saveRoute(saveRequest());
-    const run = vi.fn().mockResolvedValue(undefined);
-    await expect(revealRecordedAttachment(
-      { messageId: "9201", attachmentUrl: attachment },
-      { directory, platform: "win32", run }
-    )).resolves.toMatchObject({ filename: "reveal.zip" });
-    expect(run).toHaveBeenCalledWith(
-      "explorer.exe",
-      [`/select,${path.join(directory, "reveal.zip")}`]
-    );
-  });
-
-  it("hands a long-lived Explorer process off within a bounded startup window", async () => {
+  it("hands a long-lived Finder process off within a bounded startup window", async () => {
     vi.useFakeTimers();
     class FakeChild extends EventEmitter {
       kill = vi.fn(() => true);
@@ -812,8 +820,8 @@ describe("file attachment download boundary", () => {
     const child = new FakeChild();
     const start = vi.fn(() => child);
     const outcome = runFileManager(
-      "explorer.exe",
-      ["/select,C:\\Users\\test\\Downloads\\中文 report, & final (1).zip"],
+      "open",
+      ["-R", "/Users/test/Downloads/中文 report, & final (1).zip"],
       { handoffMs: 50, start: start as never }
     );
     child.emit("spawn");
@@ -821,34 +829,17 @@ describe("file attachment download boundary", () => {
 
     await expect(outcome).resolves.toBeUndefined();
     expect(start).toHaveBeenCalledWith(
-      "explorer.exe",
-      ["/select,C:\\Users\\test\\Downloads\\中文 report, & final (1).zip"],
+      "open",
+      ["-R", "/Users/test/Downloads/中文 report, & final (1).zip"],
       { shell: false, stdio: "ignore", windowsHide: true }
     );
     expect(child.unref).toHaveBeenCalledOnce();
     expect(child.kill).not.toHaveBeenCalled();
   });
 
-  it("accepts Explorer's exit code 1 after Windows has accepted the handoff", async () => {
-    class FakeChild extends EventEmitter {
-      kill = vi.fn(() => true);
-      unref = vi.fn();
-    }
-    const child = new FakeChild();
-    const outcome = runFileManager("explorer.exe", ["/select,C:\\Downloads\\file.pdf"], {
-      platform: "win32",
-      start: () => child,
-    });
-    child.emit("spawn");
-    child.emit("exit", 1);
-
-    await expect(outcome).resolves.toBeUndefined();
-  });
-
-  it.each([["win32", 2], ["darwin", 1]] as const)("reports a %s file manager failure with exit status %i", async (platform, code) => {
+  it.each([1, 2])("reports a Finder failure with exit status %i", async (code) => {
     const child = Object.assign(new EventEmitter(), { kill: () => true, unref: vi.fn() });
-    const outcome = runFileManager(platform === "win32" ? "explorer.exe" : "open", [], {
-      platform,
+    const outcome = runFileManager("open", [], {
       start: () => child,
     });
     child.emit("spawn");
