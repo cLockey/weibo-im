@@ -871,13 +871,30 @@ describe("file attachment download boundary", () => {
     await expect(reveal).rejects.toMatchObject({ errorCode: "FILE_NOT_FOUND" });
   });
 
-  it("gives callers an explicit error for expired links, unsafe redirects, and empty bodies", async () => {
+  it.each([
+    [401, 401, "SESSION_EXPIRED"],
+    [403, 403, "FILE_FORBIDDEN"],
+    [404, 410, "FILE_EXPIRED"],
+    [410, 410, "FILE_EXPIRED"],
+    [503, 502, "UPSTREAM_ERROR"],
+  ] as const)("classifies upstream status %i without saving the response or exposing it", async (status, expectedStatus, code) => {
     vi.stubEnv("WEIBO_COOKIE", "SUB=synthetic-download-cookie");
-    requestMock.mockResolvedValue(new Response("expired", { status: 403 }));
-    const expired = await metadataRoute(new NextRequest("http://localhost/api/file?url=" + encodeURIComponent(attachment)));
-    expect(expired.status).toBe(502);
-    expect((await expired.json()).error.code).toBe("UPSTREAM_ERROR");
+    const directory = temporaryDownloadDirectory();
+    requestMock.mockImplementation(async () => new Response("sensitive upstream content", { status }));
+    for (const result of [
+      await metadataRoute(new NextRequest("http://localhost/api/file?url=" + encodeURIComponent(attachment))),
+      await saveRoute(saveRequest()),
+    ]) {
+      expect(result.status).toBe(expectedStatus);
+      const payload = await result.json();
+      expect(payload.error.code).toBe(code);
+      expect(payload.error.message).not.toContain("sensitive");
+    }
+    expect(readdirSync(directory)).toEqual([]);
+  });
 
+  it("gives callers an explicit error for unsafe redirects and empty bodies", async () => {
+    vi.stubEnv("WEIBO_COOKIE", "SUB=synthetic-download-cookie");
     requestMock.mockResolvedValue(new Response(null, {
       status: 302, headers: { location: "https://attacker.example/file" },
     }));
@@ -928,6 +945,10 @@ describe("file attachment download boundary", () => {
     expect(safeFilename('attachment; filename="../../unsafe\\name.rar"', "fallback.rar")).toBe("....unsafename.rar");
     expect(safeFilename('attachment; filename="\r\nInjected: x"', "fallback.rar")).toBe("Injected: x");
     expect(safeFilename(null, "fallback.rar")).toBe("fallback.rar");
+    expect(safeFilename("attachment; filename=Team report 1.pdf; size=10", "fallback")).toBe("Team report 1.pdf");
+    const rawHeader = Buffer.from("拾象 研究报告.pdf").toString("latin1");
+    expect(safeFilename("attachment; filename=" + rawHeader, "fallback")).toBe("拾象 研究报告.pdf");
+    expect(safeFilename("attachment; filename=" + "a".repeat(200) + ".docx", "fallback")).toMatch(/\.docx$/);
     expect(MAX_FILE_BYTES).toBeGreaterThan(10 * 1024 * 1024);
   });
 });

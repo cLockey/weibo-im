@@ -64,6 +64,32 @@ describe("AgentMarkdown rendering", () => {
     expect(html).toContain('href="https://example.com/activity"');
   });
 
+  it("turns only attachment IDs into buttons and leaves citations and ordinary links functional", () => {
+    const id = "a03c".repeat(16);
+    const html = renderToStaticMarkup(React.createElement(AgentMarkdown, {
+      content: [
+        `[查看附件](/api/attachments/${id})`,
+        "[原文](weibo-im://message/group:101/812)",
+        "[说明](https://example.com/report)",
+        "[路径](/api/attachments/../report.pdf)",
+        `[带参数](/api/attachments/${id}?action=open)`,
+        `[不完整](/api/attachments/${id.slice(1)})`,
+        `[大写](/api/attachments/${id.toUpperCase()})`,
+        `[外部](https://example.org/api/attachments/${id})`,
+        "[恶意链接](file:///C:/demo.exe)",
+        "`[代码](/api/attachments/" + id + ")`",
+      ].join("\n\n"),
+      onOpenFile: () => { throw new Error("rendering must not open files"); },
+      onOpenMessage: () => { throw new Error("rendering must not open messages"); },
+    }));
+    expect(html.match(/<button\b/g)).toHaveLength(2);
+    expect(html).toContain("查看附件");
+    expect(html).toContain("原文</button>");
+    expect(html).toContain('href="https://example.com/report"');
+    expect(html).not.toMatch(/href="(?:file|weibo-im):/i);
+    expect(html).toContain(`[代码](/api/attachments/${id})`);
+  });
+
   it("keeps code fences literal instead of parsing what is inside them", () => {
     const html = render(["```html", '<div class="x">kept</div>', "```"].join("\n"));
 

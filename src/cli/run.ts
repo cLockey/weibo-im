@@ -1,4 +1,5 @@
 import { runContacts } from "./commands/contacts";
+import { runDownload, runFiles } from "./commands/attachments";
 import { runFeed } from "./commands/feed";
 import { runImage } from "./commands/image";
 import { runMessages } from "./commands/messages";
@@ -21,6 +22,8 @@ const COMMANDS: Record<string, CommandHandler> = {
   image: runImage,
   feed: runFeed,
   send: runSend,
+  download: runDownload,
+  files: runFiles,
 };
 
 export const COMMAND_NAMES = Object.keys(COMMANDS);

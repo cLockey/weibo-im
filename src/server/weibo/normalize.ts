@@ -60,6 +60,18 @@ export interface RawWeiboMsg {
   [key: string]: unknown;
 }
 
+function fileFields(raw: RawWeiboMsg) {
+  const filename = raw.filename ?? raw.file_name;
+  const mimeType = raw.mimeType ?? raw.mime_type;
+  const size = raw.fileSize ?? raw.file_size ?? raw.size;
+  return {
+    ...(typeof filename === "string" && { filename }),
+    ...(typeof mimeType === "string" && { mimeType }),
+    ...((typeof size === "number" || (typeof size === "string" && /^\d+$/.test(size))) &&
+      Number.isSafeInteger(Number(size)) && Number(size) >= 0 && { fileSize: Number(size) }),
+  };
+}
+
 export interface RawWeiboContact {
   user?: RawWeiboUser;
   message?: RawWeiboMsg;
@@ -243,6 +255,7 @@ function normalizeRecord(
     media_type: rawMessage.media_type,
     ...(rawMessage.is_redenvelope === 1 ? { is_redenvelope: 1 } : {}),
     fids: attachmentIds(rawMessage),
+    ...(rawMessage.media_type === 5 ? fileFields(rawMessage) : {}),
     ...(pic_infos ? { pic_infos } : {}),
     ...(rawMessage.media_type === VIDEO_MEDIA_TYPE && rawMessage.annotations?.video_pic_fid
       ? { annotations: { video_pic_fid: rawMessage.annotations.video_pic_fid } } : {}),

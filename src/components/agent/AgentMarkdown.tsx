@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { ChevronRight, FileText } from "lucide-react";
 import { Streamdown, defaultRemarkPlugins, type Components } from "streamdown";
 import { cn } from "@/lib/utils";
 import type { ConversationKey } from "@/types/api";
@@ -18,12 +19,16 @@ import type { ConversationKey } from "@/types/api";
  * is not a document, and parsing it would silently swallow `*`, `_` and `#`.
  */
 
-interface AgentMarkdownProps {
+export interface AgentLinkActions {
+  onOpenMessage?: OpenAgentMessage;
+  onOpenFile?: (id: string) => void;
+}
+
+interface AgentMarkdownProps extends AgentLinkActions {
   content: string;
   /** `thinking` runs one step smaller and muted, matching the collapsed reasoning block. */
   variant?: "message" | "thinking";
   className?: string;
-  onOpenMessage?: OpenAgentMessage;
 }
 
 export type OpenAgentMessage = (key: ConversationKey, messageId: string) => void;
@@ -38,6 +43,7 @@ interface MarkdownNode {
 
 const BLOCK_CONTAINERS = new Set(["root", "blockquote", "listItem", "footnoteDefinition"]);
 const MESSAGE_LINK_PATTERN = /^(?:weibo-im:\/\/message\/|#weibo-im-message\/)(group|dm):([0-9]{1,32})\/([0-9]{1,32})$/;
+const FILE_LINK_PATTERN = /^\/api\/attachments\/([0-9a-f]{64})$/;
 
 function messageReference(url: string) {
   const match = MESSAGE_LINK_PATTERN.exec(url);
@@ -100,14 +106,14 @@ const markdownComponents: Components = {
 // lists, strikethrough) has to be carried over explicitly.
 const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkLiteralHtml];
 
-export function AgentMarkdown({ content, variant = "message", className, onOpenMessage }: AgentMarkdownProps) {
+export function AgentMarkdown({ content, variant = "message", className, onOpenMessage, onOpenFile }: AgentMarkdownProps) {
   const components = React.useMemo<Components>(() => {
-    if (!onOpenMessage) return markdownComponents;
+    if (!onOpenMessage && !onOpenFile) return markdownComponents;
     return {
       ...markdownComponents,
       a: function AgentAnswerLink({ href, children }) {
         const source = typeof href === "string" ? messageReference(href) : null;
-        if (source) {
+        if (source && onOpenMessage) {
           return (
             <button
               type="button"
@@ -118,10 +124,26 @@ export function AgentMarkdown({ content, variant = "message", className, onOpenM
             </button>
           );
         }
+        // An agent can suggest an attachment ID, never a path or an action. Opening the
+        // details lets the reader verify the real file before choosing what to do with it.
+        const id = typeof href === "string" && FILE_LINK_PATTERN.exec(href)?.[1];
+        if (id && onOpenFile) {
+          return (
+            <button
+              type="button"
+              className="my-0.5 inline-flex max-w-full items-center gap-2 rounded-md border border-border bg-card px-2 py-1 align-middle text-left text-sm font-medium text-foreground hover:bg-accent focus-visible:outline-ring"
+              onClick={() => onOpenFile(id)}
+            >
+              <FileText className="size-4 text-primary" aria-hidden />
+              查看附件
+              <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden />
+            </button>
+          );
+        }
         return <a href={href} target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-3">{children}</a>;
       },
     };
-  }, [onOpenMessage]);
+  }, [onOpenMessage, onOpenFile]);
   return (
     // The typographic scale lives in `globals.css` under `[data-agent-markdown]`: Streamdown's
     // own classes are written for a full-width page, and retuning them in one place beats

@@ -23,7 +23,9 @@ import {
   type TranscriptEntry,
   type TranscriptTurn,
 } from "@/client/agent/transcript";
-import { AgentMarkdown, type OpenAgentMessage } from "@/components/agent/AgentMarkdown";
+import { AgentMarkdown, type AgentLinkActions, type OpenAgentMessage } from "@/components/agent/AgentMarkdown";
+import { AgentFileDialog } from "@/components/agent/AgentFileDialog";
+import { TextActionMenu } from "@/components/im/TextActionMenu";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty";
@@ -58,6 +60,7 @@ interface AgentTranscriptProps {
   replayProgress: number;
   emptyHint: string;
   onOpenMessage?: OpenAgentMessage;
+  onSummarizeFile: (question: string) => void;
 }
 
 const TOOL_STATUS_LABEL: Record<string, string> = {
@@ -317,12 +320,14 @@ function PromptRow({ entry }: { entry: TranscriptEntry }) {
     <Message align="end" className="group/row gap-1.5">
       <MessageContent>
         <Bubble align="end" className="relative">
-          <BubbleContent
-            data-testid="agent-entry-user"
-            className="rounded-br-sm px-2.5 py-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap select-text"
-          >
-            {text}
-          </BubbleContent>
+          <TextActionMenu label="提问操作" text={text} trigger={
+            <BubbleContent
+              data-testid="agent-entry-user"
+              className="rounded-br-sm px-2.5 py-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap select-text"
+            >
+              {text}
+            </BubbleContent>
+          } />
           <CopyButton text={text} label="复制提示" />
         </Bubble>
       </MessageContent>
@@ -330,7 +335,7 @@ function PromptRow({ entry }: { entry: TranscriptEntry }) {
   );
 }
 
-function AnswerRow({ entry, onOpenMessage }: { entry: TranscriptEntry; onOpenMessage?: OpenAgentMessage }) {
+function AnswerRow({ entry, ...links }: { entry: TranscriptEntry } & AgentLinkActions) {
   return (
     <Message align="start" className="group/row gap-1.5">
       <MessageAvatar className="size-5 min-w-5 self-start bg-accent text-primary">
@@ -338,16 +343,15 @@ function AnswerRow({ entry, onOpenMessage }: { entry: TranscriptEntry; onOpenMes
       </MessageAvatar>
       <MessageContent className="gap-1">
         <Bubble variant="outline" className="relative w-full max-w-full">
-          <BubbleContent
-            data-testid="agent-entry-text"
-            // `w-full` rather than the default `w-fit`: a bubble sized to its content would be
-            // pushed to `max-w-full` by the first long code line anyway, and then snap back
-            // narrow on the next chunk. A fixed track keeps the stream from jittering, and it
-            // is what lets the code block scroll horizontally instead of widening the panel.
-            className="w-full rounded-bl-sm border-border px-2.5 py-1.5 text-sm leading-relaxed break-words text-foreground select-text"
-          >
-            <AgentMarkdown content={entry.text} onOpenMessage={onOpenMessage} />
-          </BubbleContent>
+          <TextActionMenu label="回复操作" text={entry.text} trigger={
+            <BubbleContent
+              data-testid="agent-entry-text"
+              // A fixed track keeps the stream from jittering and long code blocks scrollable.
+              className="w-full rounded-bl-sm border-border px-2.5 py-1.5 text-sm leading-relaxed break-words text-foreground select-text"
+            >
+              <AgentMarkdown content={entry.text} {...links} />
+            </BubbleContent>
+          } />
           <CopyButton text={entry.text} label="复制回复" />
         </Bubble>
       </MessageContent>
@@ -359,13 +363,13 @@ function AnswerRow({ entry, onOpenMessage }: { entry: TranscriptEntry; onOpenMes
 // reparsing all of their Markdown when only the actively streaming answer changed.
 const MemoAnswerRow = React.memo(AnswerRow);
 
-function TurnBlock({ turn, running, onOpenMessage }: { turn: TranscriptTurn; running: boolean; onOpenMessage?: OpenAgentMessage }) {
+function TurnBlock({ turn, running, ...links }: { turn: TranscriptTurn; running: boolean } & AgentLinkActions) {
   return (
     <div className="flex flex-col gap-2">
       {turn.prompt && <PromptRow entry={turn.prompt} />}
       {turn.process.length > 0 && <ProcessBlock turn={turn} running={running} />}
       {turn.messages.map((entry) => (
-        <MemoAnswerRow key={entry.id} entry={entry} onOpenMessage={onOpenMessage} />
+        <MemoAnswerRow key={entry.id} entry={entry} {...links} />
       ))}
       {turn.outcomes.map((entry) => (
         <OutcomeRow key={entry.id} entry={entry} />
@@ -381,7 +385,9 @@ export function AgentTranscript({
   replayProgress,
   emptyHint,
   onOpenMessage,
+  onSummarizeFile,
 }: AgentTranscriptProps) {
+  const [fileId, setFileId] = useState<string | null>(null);
   // Config, connection and composer patches re-render the panel without changing its entries.
   // Keep the grouped turn graph stable across those renders; live entry changes still regroup.
   const turns = useMemo(() => groupTranscript(entries), [entries]);
@@ -423,7 +429,7 @@ export function AgentTranscript({
                   messageId={turn.id}
                   className="[contain-intrinsic-size:auto_2rem]"
                 >
-                  <TurnBlock turn={turn} running={turn.id === runningTurnId} onOpenMessage={onOpenMessage} />
+                  <TurnBlock turn={turn} running={turn.id === runningTurnId} onOpenMessage={onOpenMessage} onOpenFile={setFileId} />
                 </MessageScrollerItem>
               ))
             )}
@@ -444,6 +450,9 @@ export function AgentTranscript({
 
         <MessageScrollerButton className="border" />
       </MessageScroller>
+      {fileId && (
+        <AgentFileDialog key={fileId} id={fileId} onClose={() => setFileId(null)} onSummarize={onSummarizeFile} />
+      )}
     </MessageScrollerProvider>
   );
 }

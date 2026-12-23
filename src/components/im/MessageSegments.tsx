@@ -97,6 +97,12 @@ function downloadFailureHint(payload: unknown, ask: boolean): string {
   const message = downloadErrorMessage(payload);
   // Some codes cover several causes. Only match known variants and render local copy.
   switch (downloadErrorCode(payload)) {
+    case "FILE_EXPIRED":
+      return "文件已过期或被删除";
+    case "FILE_FORBIDDEN":
+      return "当前账号无权下载此文件";
+    case "ACCOUNT_MISMATCH":
+      return "账号已切换，请重新打开文件";
     case "FILE_DIALOG_ERROR":
       return "\u65e0\u6cd5\u6253\u5f00\u53e6\u5b58\u4e3a\u7a97\u53e3\uff0c\u8bf7\u91cd\u8bd5";
     case "FILE_TARGET_CHANGED":

@@ -10,6 +10,7 @@ import {
   validateFileUrl,
 } from "./validator";
 import {
+  SessionExpiredError,
   SessionMissingError,
   UpstreamNetworkError,
   UpstreamProtocolError,
@@ -51,7 +52,7 @@ function fallbackFilename(target: URL): string {
 /** Prevent a hostile upstream header from choosing a path, an empty name, or a response header. */
 export function safeFilename(contentDisposition: string | null, fallback: string): string {
   const encoded = contentDisposition?.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)?.[1];
-  const plain = contentDisposition?.match(/filename\s*=\s*(?:"([^"]*)"|([^;\s]*))/i);
+  const plain = contentDisposition?.match(/filename\s*=\s*(?:"([^"]*)"|([^;]*))/i);
   const decodePercentEncoding = (value: string, maximumPasses: number): string => {
     let decoded = value;
     for (let pass = 0; pass < maximumPasses && /%[0-9a-f]{2}/i.test(decoded); pass += 1) {
@@ -71,11 +72,21 @@ export function safeFilename(contentDisposition: string | null, fallback: string
   // observed forms without turning this parser into an unbounded decoder.
   let candidate = encoded ? decodePercentEncoding(encoded, 2) : "";
   if (!candidate) {
-    const legacy = plain?.[1] ?? plain?.[2] ?? "";
+    let legacy = plain?.[1] ?? plain?.[2] ?? "";
+    // node:http exposes raw header octets as Latin-1. Some servers use UTF-8
+    // directly in legacy filename= instead of percent-encoding filename*.
+    if (/^[\u0000-\u00ff]+$/.test(legacy) && /[\u0080-\u00ff]/.test(legacy)) {
+      const utf8 = Buffer.from(legacy, "latin1").toString("utf8");
+      if (!utf8.includes("\ufffd")) legacy = utf8;
+    }
     candidate = decodePercentEncoding(legacy, 1) || legacy;
   }
   candidate = candidate.replace(/[\u0000-\u001f\u007f]/g, "").replace(/[\\/]/g, "").trim();
-  return candidate.length > 0 && candidate.length <= 180 ? candidate : fallback;
+  if (candidate.length > 180) {
+    const extension = candidate.match(/\.[\w-]{1,16}$/)?.[0] ?? "";
+    return Array.from(candidate).slice(0, 160).join("") + extension;
+  }
+  return candidate || fallback;
 }
 
 async function fetchFile(target: ValidatedFileTarget, sessionCookie?: string | null): Promise<IncomingMessage> {
@@ -91,9 +102,10 @@ async function fetchFile(target: ValidatedFileTarget, sessionCookie?: string | n
   const signal = AbortSignal.timeout(15_000);
   try {
     return await requestAttachment(target, { headers, signal });
-  } catch (error: unknown) {
+  } catch {
     if (signal.aborted) throw new UpstreamTimeoutError();
-    throw new UpstreamNetworkError(error instanceof Error ? error.message : "File fetch failed");
+    // Transport errors may echo request headers or a signed CDN URL.
+    throw new UpstreamNetworkError("文件传输失败，请稍后重试");
   }
 }
 
@@ -189,6 +201,15 @@ async function openFileResponse(
 
   if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
     response.destroy();
+    if (response.statusCode === 401 && currentTarget.category === "authenticated-file") {
+      throw new SessionExpiredError();
+    }
+    if (response.statusCode === 401 || response.statusCode === 403) {
+      throw new WeiboApiError("当前账号无权下载此文件", 403, "FILE_FORBIDDEN");
+    }
+    if (response.statusCode === 404 || response.statusCode === 410) {
+      throw new WeiboApiError("文件已过期或被删除", 410, "FILE_EXPIRED");
+    }
     throw new UpstreamNetworkError(`Remote file fetch returned HTTP status ${response.statusCode}`);
   }
   const contentType = (response.headers["content-type"] || "application/octet-stream")
@@ -198,7 +219,8 @@ async function openFileResponse(
     response.destroy();
     throw new UpstreamProtocolError(INCOMPLETE_FILE_MESSAGE);
   }
-  if (contentType === "text/html" || contentType === "application/xhtml+xml") {
+  if (contentType === "text/html" || contentType === "application/xhtml+xml" ||
+      (!contentDisposition && (contentType === "application/json" || contentType.endsWith("+json")))) {
     response.destroy();
     throw new UpstreamProtocolError("Remote response is not a downloadable file");
   }

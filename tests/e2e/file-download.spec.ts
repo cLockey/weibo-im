@@ -303,6 +303,9 @@ for (const video of [false, true]) {
     const detail = "internal /private/example SUB=synthetic";
     const unknown = "\u65e0\u6cd5\u786e\u8ba4\u662f\u5426\u5df2\u4fdd\u5b58\uff0c\u8bf7\u68c0\u67e5\u4e0b\u8f7d\u6587\u4ef6\u5939\u540e\u91cd\u8bd5";
     const failures: [code: string | undefined, message: string, expected: string][] = [
+      ["FILE_EXPIRED", detail, "文件已过期或被删除"],
+      ["FILE_FORBIDDEN", detail, "当前账号无权下载此文件"],
+      ["ACCOUNT_MISMATCH", detail, "账号已切换，请重新打开文件"],
       ["PROTOCOL_ERROR", "File is too large to download", "\u6587\u4ef6\u8d85\u8fc7 100 MiB\uff0c\u8bf7\u8054\u7cfb\u5bf9\u65b9\u53d1\u9001\u8f83\u5c0f\u7684\u6587\u4ef6"],
       ["UPSTREAM_TIMEOUT", detail, "\u4e0b\u8f7d\u8d85\u65f6\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5"],
       ["UPSTREAM_ERROR", detail, "\u6587\u4ef6\u4f20\u8f93\u5931\u8d25\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5"],

@@ -28,6 +28,8 @@ Commands:
   search <query>          Substring search over locally stored history
   watch <key>             Stream newly arrived messages as NDJSON
   image <fid|url>         Download an image attachment through the app image proxy
+  files <key>             Find file attachments by date and filename
+  download <fid>          Save a file from the active account without opening it
   feed --account <id>     Read following, group or author posts and expand long text
   send                    Send text, images and files through the desktop app
 
@@ -213,6 +215,40 @@ ${EXIT_STATUS}
 `;
 
 export const IMAGE_USAGE = "Usage: weibo-im image <fid|https-url> --out <file>";
+
+export const DOWNLOAD_USAGE = "Usage: weibo-im download <fid> [--out <directory>] [--account uid:<id>]";
+export const DOWNLOAD_HELP = `Save one file identified by a message in the active account. Max 100 MiB.
+
+${DOWNLOAD_USAGE}
+
+Without --out the desktop saves to Downloads and returns a Markdown link for the
+Agent sidebar. --out writes only to that directory, creating it if necessary.
+Existing files are never overwritten. Use --account to pin the account from files.
+Run files first if the desktop has not seen the message.
+
+${COMMON_OPTIONS}
+
+${EXIT_STATUS}
+`;
+
+export const FILES_USAGE = "Usage: weibo-im files <group:id|dm:id> [--days N] [--search <text>] [--before <mid>] [--max-pages N] [--account uid:<id>]";
+export const FILES_HELP = `Find file messages, newest first. No attachment bodies are saved.
+
+${FILES_USAGE}
+
+  --days N         today and N-1 earlier local calendar days (1 to 3650)
+  --search text    filename or message substring, case insensitive
+  --before mid     continue with the previous nextCursor
+  --max-pages N    pages of chat history to read (1 to 500, default 20)
+  --account id     require this account, e.g. uid:123
+
+Without --days, scan up to the page budget. Check truncated, nextCursor and
+unresolved for incomplete history or missing metadata. Use download with the fid.
+
+${COMMON_OPTIONS}
+
+${EXIT_STATUS}
+`;
 
 export const IMAGE_HELP = `Download one image attachment through the app image proxy and write it to a file.
 The proxy is the only path that can authenticate against Weibo media.

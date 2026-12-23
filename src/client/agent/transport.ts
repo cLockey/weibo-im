@@ -57,13 +57,17 @@ async function readError(response: Response): Promise<AgentTransportError> {
   return new AgentTransportError(fallback, response.status, "API_ERROR");
 }
 
-async function request<Payload>(
-  path: string,
+function request<Payload>(path: string, init: RequestInit & RequestOptions) {
+  return requestEndpoint<Payload>(`${BASE}${path}`, init);
+}
+
+async function requestEndpoint<Payload>(
+  url: string,
   init: RequestInit & RequestOptions = {}
 ): Promise<Payload> {
   let response: Response;
   try {
-    response = await fetch(`${BASE}${path}`, {
+    response = await fetch(url, {
       ...init,
       headers: init.body === undefined ? init.headers : { "Content-Type": "application/json", ...init.headers },
       cache: "no-store",
@@ -116,6 +120,34 @@ export async function fetchAgentCli(options: RequestOptions = {}): Promise<Agent
     throw new AgentTransportError("无法验证本机 CLI 信息", 502, "PROTOCOL_ERROR");
   }
   return { command: body.command, server: body.server };
+}
+
+export interface AgentFile {
+  filename: string;
+  size: number;
+  mimeType: string;
+  canOpen: boolean;
+}
+
+export type AgentFileAction = "info" | "preview" | "open" | "saveAs" | "reveal";
+
+export interface AgentFilePreview {
+  text: string;
+  truncated: boolean;
+}
+
+interface AgentFileResult {
+  file: AgentFile;
+  preview?: AgentFilePreview;
+  cancelled?: boolean;
+}
+
+export function requestAgentFile(id: string, action: AgentFileAction, signal: AbortSignal) {
+  return requestEndpoint<AgentFileResult>("/api/attachments", {
+    method: "POST",
+    body: JSON.stringify({ id, action }),
+    signal,
+  });
 }
 
 export function createSession(

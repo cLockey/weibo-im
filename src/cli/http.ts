@@ -1,5 +1,6 @@
 import http from "node:http";
 import https from "node:https";
+import { MAX_FILE_BYTES } from "@/domain/im/file-download";
 
 /**
  * Minimal HTTP client over the Node built-ins. `fetch` would also work, but its global
@@ -10,6 +11,7 @@ import https from "node:https";
 export interface HttpResponse {
   status: number;
   contentType: string;
+  attachmentHeader?: string;
   body: Buffer;
 }
 
@@ -54,11 +56,14 @@ export function requestHttp(
         },
       },
       (response) => {
+        const attachmentHeader = response.headers["x-weibo-attachment"];
+        const limit = targetUrl.pathname === "/api/attachments" && typeof attachmentHeader === "string"
+          ? MAX_FILE_BYTES : MAX_RESPONSE_BYTES;
         const chunks: Buffer[] = [];
         let totalBytes = 0;
         response.on("data", (chunk: Buffer) => {
           totalBytes += chunk.length;
-          if (totalBytes > MAX_RESPONSE_BYTES) {
+          if (totalBytes > limit) {
             request.destroy(new NetworkError("Response body is too large", "E_TOO_LARGE"));
             return;
           }
@@ -69,6 +74,7 @@ export function requestHttp(
           resolve({
             status: response.statusCode ?? 0,
             contentType: String(response.headers["content-type"] ?? ""),
+            ...(typeof attachmentHeader === "string" && { attachmentHeader }),
             body: Buffer.concat(chunks),
           });
         });

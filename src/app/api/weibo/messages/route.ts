@@ -9,6 +9,7 @@ import {
   parsePaginationCount,
 } from "@/server/weibo/validation";
 import { SessionMissingError } from "@/server/weibo/errors";
+import { sessionForAccount } from "@/server/weibo/mutation";
 import { jsonResponse, toErrorResponse } from "@/server/weibo/http";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +23,8 @@ export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
 
   try {
+    const accountId = searchParams.get("accountId");
+    if (accountId !== null) sessionForAccount(accountId);
     const targetId = parseStringId(searchParams.get("id"), "id");
     const isGroup = parseBooleanParam(searchParams.get("isGroup"), "isGroup");
     const maxMid = parseMaxMid(searchParams.get("maxMid"));
@@ -34,6 +37,7 @@ export async function GET(request: NextRequest) {
       count,
     });
 
+    if (accountId !== null) sessionForAccount(accountId);
     const body: MessagesResponse = {
       ok: true,
       accountId: session.accountId,

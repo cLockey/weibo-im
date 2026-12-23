@@ -19,7 +19,7 @@ describe("weibo-im dispatch", () => {
   });
 
   it("exposes the read commands plus send", () => {
-    expect(COMMAND_NAMES).toEqual(["whoami", "contacts", "messages", "search", "watch", "image", "feed", "send"]);
+    expect(COMMAND_NAMES).toEqual(["whoami", "contacts", "messages", "search", "watch", "image", "feed", "send", "download", "files"]);
   });
 
   it("prints the root help on --help, -h and help", async () => {

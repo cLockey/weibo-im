@@ -253,6 +253,15 @@ export function AgentPanel({ agent, feed, askRequest, contacts, open, onToggle, 
           ) : (
             <AgentTranscript key={view.sessionId} entries={view.entries} busy={view.busy}
               replaying={view.replaying} replayProgress={view.replayProgress} onOpenMessage={onOpenMessage}
+              onSummarizeFile={question => {
+                controller.updateDraft(draft ? `${draft}\n\n${question}` : question);
+                requestAnimationFrame(() => {
+                  input.current?.focus();
+                  const start = draft ? draft.length + 2 : 0;
+                  input.current?.setSelectionRange(start, start);
+                  if (input.current) input.current.scrollTop = 0;
+                });
+              }}
               emptyHint="开始提问，或打开历史对话。" />
           )}
         </>

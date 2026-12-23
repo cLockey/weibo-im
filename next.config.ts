@@ -6,8 +6,8 @@ const nextConfig: NextConfig = {
   compress: false,
   // The WebIM file limit is 100 MiB. Leave room for the multipart envelope in Next's proxy.
   experimental: { proxyClientMaxBodySize: "101mb" },
-  // The ACP SDK is ESM and only ever runs in Node; keep it out of the server bundle.
-  serverExternalPackages: ["@agentclientprotocol/sdk"],
+  // Keep Node-only modules intact, including unpdf's lazy, self-contained PDF.js loader.
+  serverExternalPackages: ["@agentclientprotocol/sdk", "unpdf"],
   outputFileTracingExcludes: {
     "/*": ["./.local/**/*", "./log/**/*", "./.github/**/*", "./.env*", "./.git/**/*", "./test-results/**/*", "./docs/**/*", "./tests/**/*", "./gemini-*.log", "./src-tauri/**/*", "./artifacts/**/*"],
   },
@@ -16,6 +16,7 @@ const nextConfig: NextConfig = {
   // how the agent routes are refactored, instead of relying on the tracer's own heuristics.
   outputFileTracingIncludes: {
     "/*": ["./resources/agent-workspace/**/*"],
+    "/api/attachments": ["./node_modules/unpdf/dist/**/*", "./node_modules/unpdf/LICENSE*"],
   },
   images: {
     unoptimized: true,

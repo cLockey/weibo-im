@@ -90,6 +90,9 @@ export interface WeiboMessage {
   sender?: WeiboUser;
   recipient_id?: number;
   media_type?: number;
+  filename?: string;
+  fileSize?: number;
+  mimeType?: string;
   is_redenvelope?: number;
   fids?: (number | string)[];
   pic_infos?: PictureInfo[];

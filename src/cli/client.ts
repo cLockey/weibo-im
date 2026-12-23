@@ -108,6 +108,14 @@ export class ApiClient {
     return response;
   }
 
+  async attachment(body: Record<string, string | undefined>): Promise<HttpResponse> {
+    const response = await this.post("/api/attachments", Buffer.from(JSON.stringify(body)), {
+      "content-type": "application/json",
+    });
+    if (response.status !== 200) throw toApiError(response.status, decodeJson(response.body));
+    return response;
+  }
+
   private async send(pathname: string, query: QueryParameters): Promise<HttpResponse> {
     try {
       return await requestUrl(this.buildUrl(pathname, query), this.timeoutMilliseconds);

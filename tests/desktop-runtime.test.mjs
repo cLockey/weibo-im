@@ -1,4 +1,7 @@
 import { test, before, after } from "node:test";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { pdf } from "./fixtures/synthetic-pdf.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -27,6 +30,8 @@ function launcherEnvironment(overrides = {}) {
     WEIBO_DESKTOP_PARENT_PID: String(process.pid),
     PORT: String(port),
     WEIBO_SESSION_FILE: path.join(directory, "missing-session.json"),
+    WEIBO_IM_DOWNLOAD_DIR: path.join(directory, "downloads"),
+    WEIBO_IM_DB: path.join(directory, "test.sqlite"),
     ...overrides,
   };
 }
@@ -167,6 +172,37 @@ test("read reaches parameter validation regardless of Origin: no CSRF origin che
   } finally { rmSync(session); }
 });
 
+test("relocated desktop can extract PDF text from an account-bound local file without upstream access", async () => {
+  const config = launcherEnvironment();
+  const id = "ab".repeat(32);
+  const action = (name) => fetch(origin + "/api/attachments", {
+    method: "POST", headers: { Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify({ id, action: name }),
+  });
+  assert.equal((await action("info")).status, 401);
+  writeFileSync(config.WEIBO_SESSION_FILE, JSON.stringify({ cookie: "fake-desktop-test", uid: "9001" }), { mode: 0o600 });
+  try {
+    assert.equal((await action("info")).status, 404);
+    const bytes = pdf("BT /F1 12 Tf 72 500 Td (Local report) Tj ET");
+    const filename = "测试 附件.pdf";
+    const target = path.join(config.WEIBO_IM_DOWNLOAD_DIR, filename);
+    mkdirSync(config.WEIBO_IM_DOWNLOAD_DIR, { recursive: true });
+    writeFileSync(target, bytes);
+    const stat = statSync(target, { bigint: true });
+    const db = new DatabaseSync(config.WEIBO_IM_DB);
+    try {
+      db.prepare("insert into agent_attachments values (?,?,?,?,?,?,?,?)").run(
+        "uid:9001", id, target, filename, bytes.length, "application/pdf",
+        [stat.dev, stat.ino, stat.birthtimeNs].join(":"), createHash("sha256").update(bytes).digest("hex"),
+      );
+    } finally { db.close(); }
+    const response = await action("preview");
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.deepEqual(body.preview, { text: "Local report", truncated: false });
+  } finally { rmSync(config.WEIBO_SESSION_FILE); }
+});
+
 test("payload ships the CLI bundle and its shim, runnable by the bundled Node (ADR-0003 D6, D10)", () => {
   const cli = path.join(directory, "cli");
   for (const name of ["cli.cjs", shimName]) {
@@ -177,6 +213,11 @@ test("payload ships the CLI bundle and its shim, runnable by the bundled Node (A
   const bundle = runBundledNode([path.join(cli, "cli.cjs"), "--help"]);
   assert.equal(bundle.status, 0, bundle.stderr);
   assert.match(bundle.stdout, /^weibo-im - local access to the Weibo IM desktop app/);
+  assert.match(bundle.stdout, /files <key>/);
+  assert.match(bundle.stdout, /download <fid>/);
+  const download = runBundledNode([path.join(cli, "cli.cjs"), "--server", origin, "download", "1234567"]);
+  assert.equal(download.status, 4, download.stderr);
+  assert.match(download.stderr, /SESSION_MISSING/);
   // PATH holds no node, so succeeding here proves the shim found the bundled one beside it
   // rather than falling back, and that the lookup survives relocation.
   const shim = spawnSync(windows ? process.env.ComSpec : path.join(cli, shimName), windows ? ["/d", "/c", shimName, "--help"] : ["--help"], {
